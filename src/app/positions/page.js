@@ -104,6 +104,7 @@ export default function PositionsPage() {
     const [optionGreeks, setOptionGreeks] = useState({});
     const [txError,      setTxError]      = useState(false);
     const [syncStatus,   setSyncStatus]   = useState(null); // null | 'syncing' | 'done' | 'error'
+    const [metaByDate,   setMetaByDate]   = useState({});   // { 'YYYY-MM-DD': meta }
 
     // UI state
     const [tab,         setTab]        = useState('positions');
@@ -184,6 +185,18 @@ export default function PositionsPage() {
             .then(r => r.json())
             .then(d => {
                 setSyncStatus('done');
+                // After sync, load local trades to get metadata by date
+                fetch('/api/trades?limit=500')
+                    .then(r => r.json())
+                    .then(td => {
+                        const map = {};
+                        for (const t of (td.trades || [])) {
+                            const ds = (t.tradeDate || '').split('T')[0];
+                            if (ds && t.meta && !map[ds]) map[ds] = t.meta;
+                        }
+                        setMetaByDate(map);
+                    })
+                    .catch(() => {});
                 if (d.added > 0) {
                     // Re-run auto-detect after new trades arrive
                     fetch('/api/strategies/auto-detect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
@@ -955,12 +968,12 @@ export default function PositionsPage() {
                                             </span>
                                         )}
                                     </div>
-                                    <TxRows rows={group} />
+                                    <TxRows rows={group} metaByDate={metaByDate} />
                                 </div>
                             );
                         })
                     ) : (
-                        <TxRows rows={filteredTx} showTime />
+                        <TxRows rows={filteredTx} showTime metaByDate={metaByDate} />
                     )}
                 </div>
             )}
@@ -1079,7 +1092,26 @@ function Section({ label, color, children }) {
     );
 }
 
-function TxRows({ rows, showTime = false }) {
+const SESSION_COLOR = {
+    premarket:   '#f59e0b',
+    morning:     '#10b981',
+    midday:      '#22d3ee',
+    power_hour:  '#8b5cf6',
+    afterhours:  '#6366f1',
+    overnight:   '#475569',
+    regular:     null, // no badge for regular hours
+};
+
+const SESSION_LABEL = {
+    premarket:  'Pre-Mkt',
+    morning:    'Morning',
+    midday:     'Midday',
+    power_hour: 'Power Hr',
+    afterhours: 'AH',
+    overnight:  'Overnight',
+};
+
+function TxRows({ rows, showTime = false, metaByDate = {} }) {
     return (
         <table className="data-table">
             <thead>
@@ -1090,44 +1122,86 @@ function TxRows({ rows, showTime = false }) {
                     <th>Qty</th>
                     <th>Price</th>
                     <th>Net Amount</th>
-                    <th>Fees</th>
+                    <th>Context</th>
                 </tr>
             </thead>
             <tbody>
-                {rows.map(t => (
-                    <tr key={t.idx} style={!t.isFirst ? { opacity: 0.75 } : {}}>
-                        <td style={{ color: 'var(--text-muted)', fontSize: 11, whiteSpace: 'nowrap' }}>
-                            {t.isFirst && t.date
-                                ? new Date(t.date).toLocaleString('en-US', { month: 'short', day: 'numeric', ...(showTime ? { hour: '2-digit', minute: '2-digit' } : {}) })
-                                : t.isFirst ? '—'
-                                : <span style={{ fontSize: 10, color: 'var(--border-primary)', paddingLeft: 10 }}>↳ leg</span>
-                            }
-                        </td>
-                        <td style={{ fontWeight: t.isFirst ? 600 : 400, fontSize: 12, color: 'var(--text-primary)' }}>
-                            {t.displaySymbol !== t.symbol ? <span title={t.symbol}>{t.displaySymbol}</span> : t.symbol}
-                            {t.isFirst && t.legCount > 1 && (
-                                <span style={{ marginLeft: 5, fontSize: 10, color: 'var(--accent-primary)', background: 'var(--accent-glow)', padding: '1px 5px', borderRadius: 99 }}>
-                                    {t.legCount}L
-                                </span>
-                            )}
-                        </td>
-                        <td style={{ fontSize: 11 }}>{t.instruction || t.type}</td>
-                        <td style={{ fontSize: 12 }}>{t.quantity || '—'}</td>
-                        <td style={{ fontSize: 12 }}>{t.price ? `$${t.price.toFixed(2)}` : '—'}</td>
-                        <td>
-                            {t.netAmount != null ? (
-                                <span className={t.netAmount >= 0 ? 'stat-positive' : 'stat-negative'}
-                                    style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 12 }}>
-                                    {t.netAmount >= 0 ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
-                                    {t.netAmount >= 0 ? '+' : ''}${t.netAmount.toFixed(2)}
-                                </span>
-                            ) : ''}
-                        </td>
-                        <td style={{ color: 'var(--text-muted)', fontSize: 11 }}>
-                            {t.fees != null ? `$${t.fees.toFixed(2)}` : ''}
-                        </td>
-                    </tr>
-                ))}
+                {rows.map(t => {
+                    const dateStr = (t.date || '').split('T')[0];
+                    const meta    = metaByDate[dateStr] || null;
+                    const sessionColor = meta?.tradingSession ? SESSION_COLOR[meta.tradingSession] : null;
+                    const sessionLabel = meta?.tradingSession ? SESSION_LABEL[meta.tradingSession] : null;
+
+                    return (
+                        <tr key={t.idx} style={!t.isFirst ? { opacity: 0.75 } : {}}>
+                            <td style={{ color: 'var(--text-muted)', fontSize: 11, whiteSpace: 'nowrap' }}>
+                                {t.isFirst && t.date
+                                    ? new Date(t.date).toLocaleString('en-US', { month: 'short', day: 'numeric', ...(showTime ? { hour: '2-digit', minute: '2-digit' } : {}) })
+                                    : t.isFirst ? '—'
+                                    : <span style={{ fontSize: 10, color: 'var(--border-primary)', paddingLeft: 10 }}>↳ leg</span>
+                                }
+                            </td>
+                            <td style={{ fontWeight: t.isFirst ? 600 : 400, fontSize: 12, color: 'var(--text-primary)' }}>
+                                {t.displaySymbol !== t.symbol ? <span title={t.symbol}>{t.displaySymbol}</span> : t.symbol}
+                                {t.isFirst && t.legCount > 1 && (
+                                    <span style={{ marginLeft: 5, fontSize: 10, color: 'var(--accent-primary)', background: 'var(--accent-glow)', padding: '1px 5px', borderRadius: 99 }}>
+                                        {t.legCount}L
+                                    </span>
+                                )}
+                            </td>
+                            <td style={{ fontSize: 11 }}>{t.instruction || t.type}</td>
+                            <td style={{ fontSize: 12 }}>{t.quantity || '—'}</td>
+                            <td style={{ fontSize: 12 }}>{t.price ? `$${t.price.toFixed(2)}` : '—'}</td>
+                            <td>
+                                {t.netAmount != null ? (
+                                    <span className={t.netAmount >= 0 ? 'stat-positive' : 'stat-negative'}
+                                        style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 12 }}>
+                                        {t.netAmount >= 0 ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
+                                        {t.netAmount >= 0 ? '+' : ''}${t.netAmount.toFixed(2)}
+                                    </span>
+                                ) : ''}
+                            </td>
+                            <td>
+                                {t.isFirst && meta && (
+                                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
+                                        {sessionLabel && sessionColor && (
+                                            <span style={{
+                                                fontSize: 9, fontWeight: 700, padding: '1px 5px', borderRadius: 99,
+                                                background: `${sessionColor}22`, color: sessionColor,
+                                                letterSpacing: '0.04em',
+                                            }}>
+                                                {sessionLabel}
+                                            </span>
+                                        )}
+                                        {meta.hasHighImpactEvent && (meta.majorEvents || []).map(ev => (
+                                            <span key={ev} style={{
+                                                fontSize: 9, fontWeight: 700, padding: '1px 5px', borderRadius: 99,
+                                                background: 'rgba(239,68,68,0.12)', color: '#ef4444',
+                                            }}>
+                                                {ev}
+                                            </span>
+                                        ))}
+                                        {meta.quadWitching && (
+                                            <span style={{ fontSize: 9, fontWeight: 700, padding: '1px 5px', borderRadius: 99, background: 'rgba(245,158,11,0.15)', color: '#f59e0b' }}>
+                                                QW
+                                            </span>
+                                        )}
+                                        {meta.isMonthlyOpex && !meta.quadWitching && (
+                                            <span style={{ fontSize: 9, fontWeight: 600, padding: '1px 5px', borderRadius: 99, background: 'rgba(99,102,241,0.12)', color: '#818cf8' }}>
+                                                OpEx
+                                            </span>
+                                        )}
+                                        {meta.daysToMonthlyOpex === 0 && !meta.isMonthlyOpex && (
+                                            <span style={{ fontSize: 9, fontWeight: 600, padding: '1px 5px', borderRadius: 99, background: 'rgba(99,102,241,0.12)', color: '#818cf8' }}>
+                                                OpEx
+                                            </span>
+                                        )}
+                                    </div>
+                                )}
+                            </td>
+                        </tr>
+                    );
+                })}
             </tbody>
         </table>
     );

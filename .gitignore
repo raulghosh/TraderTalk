@@ -43,3 +43,4 @@ next-env.d.ts
 # local trade data (personal financial data — never commit)
 /data/trades.json
 /data/strategies.json
+/data/metadata.json

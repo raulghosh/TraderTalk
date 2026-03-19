@@ -1,13 +1,14 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { Suspense, useState, useEffect } from 'react';
 import { useSearchParams } from 'next/navigation';
 import {
     ShieldCheck, Server, AlertCircle, CheckCircle2, Lock,
     ExternalLink, Loader2, XCircle, Zap
 } from 'lucide-react';
 
-export default function IntegrationsPage() {
+// useSearchParams must live inside a Suspense boundary
+function IntegrationsContent() {
     const [connected, setConnected] = useState(false);
     const [checking, setChecking] = useState(true);
     const searchParams = useSearchParams();
@@ -251,5 +252,13 @@ export default function IntegrationsPage() {
                 </div>
             </div>
         </div>
+    );
+}
+
+export default function IntegrationsPage() {
+    return (
+        <Suspense fallback={<div style={{ padding: 40, color: 'var(--text-muted)', fontSize: 14 }}>Loading…</div>}>
+            <IntegrationsContent />
+        </Suspense>
     );
 }

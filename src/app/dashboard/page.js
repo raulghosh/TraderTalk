@@ -3,7 +3,8 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import {
     DollarSign, TrendingUp, TrendingDown, Wallet,
     ArrowUpRight, ArrowDownRight, Clock, Activity, Zap,
-    BarChart2, Lock, Unlock, Target, RefreshCw,
+    BarChart2, Lock, Unlock, Target, RefreshCw, AlertTriangle,
+    Calendar, Waves,
 } from 'lucide-react';
 import { computeRealizedPnl, computeUnrealizedPnl, filterYtd } from '@/lib/pnlUtils';
 
@@ -48,6 +49,7 @@ export default function DashboardPage() {
     const [isLive,       setIsLive]       = useState(false);
     const [loading,      setLoading]      = useState(true);
     const [lastSyncAt,   setLastSyncAt]   = useState(null);
+    const [todayMeta,    setTodayMeta]    = useState(null);
 
     const mtmChartRef  = useRef(null);
     const cumChartRef  = useRef(null);
@@ -89,6 +91,16 @@ export default function DashboardPage() {
                     if (txRes.ok) {
                         const txData = await txRes.json();
                         if (Array.isArray(txData)) setLiveTx(txData);
+                    }
+                } catch {}
+
+                // Fetch today's market context metadata
+                try {
+                    const todayStr = new Date().toISOString().split('T')[0];
+                    const metaRes  = await fetch(`/api/metadata?date=${todayStr}`);
+                    if (metaRes.ok) {
+                        const metaData = await metaRes.json();
+                        setTodayMeta(metaData.metadata || null);
                     }
                 } catch {}
             } catch (err) {
@@ -340,7 +352,10 @@ export default function DashboardPage() {
                 </div>
             </div>
 
-            {/* ── Row 3: P&L Analysis ──────────────────────────────── */}
+            {/* ── Row 3: Market Context ─────────────────────────────── */}
+            {todayMeta && <MarketContextPanel meta={todayMeta} />}
+
+            {/* ── Row 4: P&L Analysis ──────────────────────────────── */}
             <SectionHeader label="P&L Analysis" sub={`YTD ${new Date().getFullYear()} · FIFO cost basis · ${ytdTx.length} transactions`} />
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 'var(--space-md)', marginBottom: 'var(--space-md)' }}>
@@ -496,6 +511,215 @@ function ChartPlaceholder() {
     return (
         <div style={{ height: 180, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: 12 }}>
             Sync trades to see chart data
+        </div>
+    );
+}
+
+// ── Market Context Panel ───────────────────────────────────────────────────
+
+const VIX_REGIME_COLOR = {
+    suppressed:  '#6366f1',
+    low:         '#10b981',
+    normal:      '#22d3ee',
+    elevated:    '#f59e0b',
+    high:        '#ef4444',
+    crisis:      '#dc2626',
+    unknown:     'var(--text-muted)',
+};
+
+const RATE_REGIME_LABEL = {
+    ultra_low:  'Ultra Low',
+    low:        'Low',
+    moderate:   'Moderate',
+    high:       'High',
+    very_high:  'Very High',
+    unknown:    '—',
+};
+
+const YIELD_CURVE_LABEL = {
+    steep:             'Steep',
+    normal:            'Normal',
+    flat:              'Flat',
+    inverted:          'Inverted',
+    deeply_inverted:   'Deep Invert.',
+    unknown:           '—',
+};
+
+const YIELD_CURVE_COLOR = {
+    steep:           '#10b981',
+    normal:          '#10b981',
+    flat:            '#f59e0b',
+    inverted:        '#ef4444',
+    deeply_inverted: '#dc2626',
+    unknown:         'var(--text-muted)',
+};
+
+const INFLATION_LABEL = {
+    deflationary:  'Deflation',
+    below_target:  'Below 2%',
+    at_target:     'At Target',
+    elevated:      'Elevated',
+    high:          'High',
+    unknown:       '—',
+};
+
+const CREDIT_LABEL = {
+    tight:    'Tight',
+    normal:   'Normal',
+    widening: 'Widening',
+    stress:   'Stress',
+    unknown:  '—',
+};
+
+const CREDIT_COLOR = {
+    tight:    '#10b981',
+    normal:   '#22d3ee',
+    widening: '#f59e0b',
+    stress:   '#ef4444',
+    unknown:  'var(--text-muted)',
+};
+
+function ContextBadge({ label, value, color, title }) {
+    return (
+        <div title={title} style={{
+            display: 'flex', flexDirection: 'column', alignItems: 'flex-start',
+            padding: '8px 12px', background: 'var(--bg-tertiary)',
+            borderRadius: 8, minWidth: 90, borderLeft: `2px solid ${color || 'var(--border-subtle)'}`,
+        }}>
+            <span style={{ fontSize: 9, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.07em', marginBottom: 3 }}>{label}</span>
+            <span style={{ fontSize: 13, fontWeight: 700, color: color || 'var(--text-primary)' }}>{value}</span>
+        </div>
+    );
+}
+
+function EventBadge({ label, urgent }) {
+    return (
+        <span style={{
+            display: 'inline-flex', alignItems: 'center', gap: 4,
+            padding: '3px 8px', borderRadius: 99,
+            background: urgent ? 'rgba(239,68,68,0.12)' : 'rgba(99,102,241,0.12)',
+            color: urgent ? '#ef4444' : '#818cf8',
+            fontSize: 11, fontWeight: 600,
+        }}>
+            {urgent && <AlertTriangle size={10} />}
+            {label}
+        </span>
+    );
+}
+
+function MarketContextPanel({ meta }) {
+    const today = new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+
+    const events = [];
+    if (meta.isFomcDay)                              events.push({ label: '🏛 FOMC Today', urgent: true });
+    else if (meta.fomcProximity !== null && meta.fomcProximity <= 3 && meta.fomcProximity > 0)
+                                                     events.push({ label: `FOMC in ${meta.fomcProximity}d`, urgent: meta.fomcProximity <= 1 });
+    if (meta.isCpiDay)                               events.push({ label: '📊 CPI Today', urgent: true });
+    if (meta.isNfpDay)                               events.push({ label: '💼 NFP Today', urgent: true });
+    if (meta.isPceDay)                               events.push({ label: '📈 PCE Today', urgent: true });
+    if (meta.quadWitching)                           events.push({ label: '⚡ Quad Witching', urgent: true });
+    else if (meta.isMonthlyOpex)                     events.push({ label: '📅 Monthly OpEx', urgent: false });
+    if (meta.daysToMonthlyOpex === 1)                events.push({ label: 'OpEx Tomorrow', urgent: true });
+    if (meta.isVixExpiry)                            events.push({ label: '🔥 VIX Expiry', urgent: true });
+    if (meta.isQuarterEnd)                           events.push({ label: '📆 Quarter-End', urgent: false });
+
+    return (
+        <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
+            <div className="card-header">
+                <span className="card-title"><Waves size={13} /> Market Context — {today}</span>
+                {meta.enrichedAt && (
+                    <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                        <RefreshCw size={10} style={{ display: 'inline', marginRight: 3 }} />
+                        {new Date(meta.enrichedAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                )}
+            </div>
+
+            <div style={{ padding: '12px 16px' }}>
+                {/* Regime badges row */}
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: events.length > 0 ? 12 : 0 }}>
+                    {meta.vixRegime && meta.vixRegime !== 'unknown' && (
+                        <ContextBadge
+                            label="VIX Regime"
+                            value={`${meta.vixClose !== null && meta.vixClose !== undefined ? meta.vixClose.toFixed(1) + ' · ' : ''}${meta.vixRegime.charAt(0).toUpperCase() + meta.vixRegime.slice(1)}`}
+                            color={VIX_REGIME_COLOR[meta.vixRegime]}
+                            title="VIX level and regime classification"
+                        />
+                    )}
+                    {meta.vixTermStructure && meta.vixTermStructure !== 'unknown' && (
+                        <ContextBadge
+                            label="VIX Term Struct."
+                            value={meta.vixTermStructure.replace('_', ' ').replace(/\b\w/g, c => c.toUpperCase())}
+                            color={meta.vixContango ? '#10b981' : '#f59e0b'}
+                            title="VIX vs VIX3M — contango = normal, backwardation = fear"
+                        />
+                    )}
+                    {meta.rateRegime && meta.rateRegime !== 'unknown' && (
+                        <ContextBadge
+                            label={`Fed Funds${meta.fedFundsRate ? ` (${meta.fedFundsRate.toFixed(2)}%)` : ''}`}
+                            value={RATE_REGIME_LABEL[meta.rateRegime] || meta.rateRegime}
+                            color={meta.fedFundsRate > 4 ? '#f59e0b' : '#10b981'}
+                            title="FRED: Effective Federal Funds Rate"
+                        />
+                    )}
+                    {meta.yieldCurve && meta.yieldCurve !== 'unknown' && (
+                        <ContextBadge
+                            label={`Yield Curve${meta.yieldSpread10s2s !== null && meta.yieldSpread10s2s !== undefined ? ` (${meta.yieldSpread10s2s > 0 ? '+' : ''}${meta.yieldSpread10s2s?.toFixed(2)}%)` : ''}`}
+                            value={YIELD_CURVE_LABEL[meta.yieldCurve] || meta.yieldCurve}
+                            color={YIELD_CURVE_COLOR[meta.yieldCurve]}
+                            title="FRED: 10Y-2Y Treasury spread"
+                        />
+                    )}
+                    {meta.inflationRegime && meta.inflationRegime !== 'unknown' && (
+                        <ContextBadge
+                            label={`Breakeven Infl.${meta.breakevenInflation ? ` (${meta.breakevenInflation.toFixed(2)}%)` : ''}`}
+                            value={INFLATION_LABEL[meta.inflationRegime] || meta.inflationRegime}
+                            color={meta.breakevenInflation > 2.5 ? '#ef4444' : '#10b981'}
+                            title="FRED: 10-Year Breakeven Inflation Rate"
+                        />
+                    )}
+                    {meta.creditStress && meta.creditStress !== 'unknown' && (
+                        <ContextBadge
+                            label={`HY Spread${meta.hySpread ? ` (${meta.hySpread.toFixed(2)}%)` : ''}`}
+                            value={CREDIT_LABEL[meta.creditStress] || meta.creditStress}
+                            color={CREDIT_COLOR[meta.creditStress]}
+                            title="FRED: ICE BofA US High Yield OAS — credit stress indicator"
+                        />
+                    )}
+                    {/* OpEx proximity pill (always shown) */}
+                    {meta.daysToMonthlyOpex !== null && meta.daysToMonthlyOpex !== undefined && !meta.isMonthlyOpex && (
+                        <ContextBadge
+                            label="Monthly OpEx"
+                            value={meta.daysToMonthlyOpex === 0 ? 'Today' : `${meta.daysToMonthlyOpex}d away`}
+                            color={meta.daysToMonthlyOpex <= 2 ? '#f59e0b' : 'var(--text-muted)'}
+                            title="Days until next standard monthly options expiration (3rd Friday)"
+                        />
+                    )}
+                    {meta.daysToWeeklyOpex !== null && meta.daysToWeeklyOpex !== undefined && !meta.isWeeklyOpex && meta.daysToWeeklyOpex <= 2 && (
+                        <ContextBadge
+                            label="Weekly OpEx"
+                            value={`${meta.daysToWeeklyOpex}d away`}
+                            color="#f59e0b"
+                            title="Days until next weekly SPX/SPY expiration (Mon/Wed/Fri)"
+                        />
+                    )}
+                </div>
+
+                {/* Event badges row */}
+                {events.length > 0 && (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <Calendar size={11} style={{ color: 'var(--text-muted)' }} />
+                        {events.map((e, i) => <EventBadge key={i} label={e.label} urgent={e.urgent} />)}
+                    </div>
+                )}
+
+                {/* No macro data fallback */}
+                {!meta.rateRegime && !meta.vixRegime && events.length === 0 && (
+                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                        Set <code>FRED_API_KEY</code> in .env.local to enable macro regime data.
+                    </span>
+                )}
+            </div>
         </div>
     );
 }

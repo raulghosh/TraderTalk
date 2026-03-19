@@ -14,6 +14,7 @@
 
 import fs   from 'fs';
 import path from 'path';
+import { enrichTimestamp, enrichEventCalendar } from './metadataEnricher.js';
 
 // ── paths ──────────────────────────────────────────────────────────────────
 const DATA_DIR       = path.join(process.cwd(), 'data');
@@ -72,10 +73,17 @@ export function syncTrades(schwabTransactions, accountHash) {
                 description:      it.instrument?.description || '',
             }));
 
+        const tradeDate = tx.tradeDate || tx.transactionDate || '';
+        const dateStr   = tradeDate.split('T')[0];
+
+        // Timestamp + event enrichment (zero API calls — safe to run sync)
+        const tsEnrich    = dateStr ? enrichTimestamp(dateStr, tradeDate)    : {};
+        const eventEnrich = dateStr ? enrichEventCalendar(dateStr)           : {};
+
         store.trades.push({
             id,
-            tradeDate:       tx.tradeDate       || tx.transactionDate || '',
-            transactionDate: tx.transactionDate || tx.tradeDate       || '',
+            tradeDate,
+            transactionDate: tx.transactionDate || tradeDate,
             description:     tx.description     || '',
             type:            tx.type            || 'TRADE',
             netAmount:       tx.netAmount       || 0,
@@ -83,6 +91,11 @@ export function syncTrades(schwabTransactions, accountHash) {
             legs,
             strategyIds: [],
             tags: [],
+            // Lightweight metadata snapshot attached at ingest time
+            meta: {
+                ...tsEnrich,
+                ...eventEnrich,
+            },
         });
 
         existingIds.add(id);
