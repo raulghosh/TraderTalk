@@ -7,7 +7,7 @@ import {
     Calendar, Waves, Gauge,
 } from 'lucide-react';
 import { computeRealizedPnl, computeUnrealizedPnl, filterYtd } from '@/lib/pnlUtils';
-import { fearGreedColor, fearGreedLabel, computeFearGreed } from '@/lib/fearGreed';
+import { fearGreedColor } from '@/lib/fearGreed';
 
 // ── helpers ──────────────────────────────────────────────────────────────
 
@@ -422,7 +422,7 @@ export default function DashboardPage() {
             {todayMeta && <MarketContextPanel meta={todayMeta} />}
 
             {/* ── Row 3b: Fear & Greed ──────────────────────────────── */}
-            <FearGreedSection cnn={todayMeta?.fearGreed} todayMeta={todayMeta} />
+            <FearGreedSection cnn={todayMeta?.fearGreed} />
 
             {/* ── Row 4: P&L Analysis ──────────────────────────────── */}
             <SectionHeader label="P&L Analysis" sub={`YTD ${new Date().getFullYear()} · FIFO cost basis · ${ytdTx.length} transactions`} />
@@ -926,7 +926,7 @@ function Speedometer({ score, label, color, title, subtitle, id = 'fg' }) {
 
 // ── FearGreedSection — three speedometers in one card ─────────────────────
 
-function FearGreedSection({ cnn, todayMeta }) {
+function FearGreedSection({ cnn }) {
     const [crypto, setCrypto] = useState(null);
 
     useEffect(() => {
@@ -936,9 +936,6 @@ function FearGreedSection({ cnn, todayMeta }) {
             .catch(() => null);
     }, []);
 
-    // Macro index computed from metadata (VIX, yield curve, HY spread)
-    const macro = todayMeta ? computeFearGreed(todayMeta) : null;
-
     return (
         <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
             <div className="card-header">
@@ -947,32 +944,23 @@ function FearGreedSection({ cnn, todayMeta }) {
                 </span>
                 <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>live · 0 = Fear · 100 = Greed</span>
             </div>
-            <div style={{ padding: '8px 12px 12px', display: 'flex', gap: 8 }}>
+            <div style={{ padding: '8px 24px 12px', display: 'flex', gap: 24 }}>
                 <Speedometer
                     id="cnn"
                     score={cnn?.score ?? null}
                     label={cnn?.label ?? ''}
                     color={cnn?.color ?? 'var(--text-muted)'}
                     title="CNN Fear & Greed"
-                    subtitle="US Equities"
+                    subtitle="US Equities · cnn.com"
                 />
-                <div style={{ width: 1, background: 'rgba(255,255,255,0.06)', alignSelf: 'stretch' }} />
+                <div style={{ width: 1, background: 'rgba(255,255,255,0.06)', alignSelf: 'stretch', flexShrink: 0 }} />
                 <Speedometer
                     id="crypto"
                     score={crypto?.score ?? null}
                     label={crypto?.label ?? ''}
                     color={crypto?.color ?? 'var(--text-muted)'}
                     title="Crypto Fear & Greed"
-                    subtitle="Alternative.me · Bitcoin"
-                />
-                <div style={{ width: 1, background: 'rgba(255,255,255,0.06)', alignSelf: 'stretch' }} />
-                <Speedometer
-                    id="macro"
-                    score={macro?.score ?? null}
-                    label={macro?.label ?? ''}
-                    color={macro?.color ?? 'var(--text-muted)'}
-                    title="Macro Conditions"
-                    subtitle="VIX · Yield Curve · HY Spread"
+                    subtitle="Bitcoin · alternative.me"
                 />
             </div>
         </div>
