@@ -69,8 +69,13 @@ function ChartsInner() {
     useEffect(() => {
         if (!chartRef.current || candles.length === 0) return;
 
-        let cleanup = () => {};
-        import('lightweight-charts').then(({ createChart, CandlestickSeries, LineSeries, HistogramSeries }) => {
+        let aborted = false;
+        let obs = null;
+        let chart = null;
+
+        import('lightweight-charts').then(({ createChart, CandlestickSeries, LineSeries }) => {
+            if (aborted) return; // component unmounted before import resolved
+
             // Remove old chart
             if (chartInstance.current) {
                 chartInstance.current.remove();
@@ -78,7 +83,7 @@ function ChartsInner() {
                 seriesRefs.current = {};
             }
 
-            const chart = createChart(chartRef.current, {
+            chart = createChart(chartRef.current, {
                 width: chartRef.current.clientWidth || 900,
                 height: 500,
                 layout: {
@@ -137,13 +142,20 @@ function ChartsInner() {
             chart.timeScale().fitContent();
             chartInstance.current = chart;
 
-            const obs = new ResizeObserver(() => {
-                if (chartRef.current) chart.applyOptions({ width: chartRef.current.clientWidth });
+            obs = new ResizeObserver(() => {
+                if (!aborted && chartRef.current && chart) {
+                    try { chart.applyOptions({ width: chartRef.current.clientWidth }); } catch {}
+                }
             });
             obs.observe(chartRef.current);
-            cleanup = () => { obs.disconnect(); chart.remove(); chartInstance.current = null; };
         });
-        return cleanup;
+
+        return () => {
+            aborted = true;
+            if (obs) { obs.disconnect(); obs = null; }
+            if (chart) { try { chart.remove(); } catch {} chart = null; }
+            if (chartInstance.current) { chartInstance.current = null; }
+        };
     }, [candles, indicators]);
 
     function toggleIndicator(ind) {
