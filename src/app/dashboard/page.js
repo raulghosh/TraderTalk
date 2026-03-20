@@ -51,6 +51,7 @@ export default function DashboardPage() {
     const [loading,      setLoading]      = useState(true);
     const [lastSyncAt,   setLastSyncAt]   = useState(null);
     const [todayMeta,    setTodayMeta]    = useState(null);
+    const [marketVitals, setMarketVitals] = useState(null);
     const [syncing,      setSyncing]      = useState(false);
     const [syncError,    setSyncError]    = useState(null);
 
@@ -141,13 +142,20 @@ export default function DashboardPage() {
                     }
                 } catch {}
 
-                // Fetch today's market context metadata
+                // Fetch today's market context metadata + market vitals in parallel
                 try {
                     const todayStr = new Date().toISOString().split('T')[0];
-                    const metaRes  = await fetch(`/api/metadata?date=${todayStr}`);
+                    const [metaRes, vitalsRes] = await Promise.all([
+                        fetch(`/api/metadata?date=${todayStr}`),
+                        fetch('/api/schwab/market-vitals'),
+                    ]);
                     if (metaRes.ok) {
                         const metaData = await metaRes.json();
                         setTodayMeta(metaData.metadata || null);
+                    }
+                    if (vitalsRes.ok) {
+                        const vitalsData = await vitalsRes.json();
+                        if (!vitalsData.error) setMarketVitals(vitalsData);
                     }
                 } catch {}
             } catch (err) {
@@ -418,11 +426,18 @@ export default function DashboardPage() {
                 </div>
             </div>
 
-            {/* ── Row 3: Market Context ─────────────────────────────── */}
-            {todayMeta && <MarketContextPanel meta={todayMeta} />}
+            {/* ── Row 3: Market Context + Fear & Greed (side by side) ── */}
+            <div style={{ display: 'flex', gap: 'var(--space-md)', alignItems: 'flex-start', marginBottom: 'var(--space-lg)' }}>
+                <div style={{ flex: '3 1 0', minWidth: 0 }}>
+                    {todayMeta && <MarketContextPanel meta={todayMeta} noMarginBottom />}
+                </div>
+                <div style={{ flex: '2 1 0', minWidth: 0 }}>
+                    <FearGreedSection cnn={todayMeta?.fearGreed} />
+                </div>
+            </div>
 
-            {/* ── Row 3b: Fear & Greed ──────────────────────────────── */}
-            <FearGreedSection cnn={todayMeta?.fearGreed} />
+            {/* ── Row 3b: Market Vitals ─────────────────────────────── */}
+            {marketVitals && <MarketVitalsRow vitals={marketVitals} />}
 
             {/* ── Row 4: P&L Analysis ──────────────────────────────── */}
             <SectionHeader label="P&L Analysis" sub={`YTD ${new Date().getFullYear()} · FIFO cost basis · ${ytdTx.length} transactions`} />
@@ -676,7 +691,7 @@ function EventBadge({ label, urgent }) {
     );
 }
 
-function MarketContextPanel({ meta }) {
+function MarketContextPanel({ meta, noMarginBottom = false }) {
     const today = new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 
     const events = [];
@@ -693,7 +708,7 @@ function MarketContextPanel({ meta }) {
     if (meta.isQuarterEnd)                           events.push({ label: '📆 Quarter-End', urgent: false });
 
     return (
-        <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
+        <div className="card" style={{ marginBottom: noMarginBottom ? 0 : 'var(--space-lg)', height: '100%' }}>
             <div className="card-header">
                 <span className="card-title"><Waves size={13} /> Market Context — {today}</span>
                 {meta.enrichedAt && (
@@ -924,7 +939,62 @@ function Speedometer({ score, label, color, title, subtitle, id = 'fg' }) {
     );
 }
 
-// ── FearGreedSection — three speedometers in one card ─────────────────────
+// ── MarketVitalsRow ────────────────────────────────────────────────────────
+
+function MarketVitalsRow({ vitals }) {
+    const { peRatio, divYield, currentPrice, sma200, premiumPct } = vitals;
+
+    const premiumColor = premiumPct == null ? 'var(--text-muted)'
+        : premiumPct > 0 ? '#10b981' : '#ef4444';
+    const premiumSign  = premiumPct > 0 ? '+' : '';
+
+    return (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 'var(--space-md)', marginBottom: 'var(--space-lg)' }}>
+            {/* P/E Ratio */}
+            <div className="card" style={{ padding: '10px 14px' }}>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    S&amp;P 500 P/E Ratio
+                </div>
+                <div style={{ fontSize: 26, fontWeight: 800, color: 'var(--text-primary)', lineHeight: 1 }}>
+                    {peRatio != null ? `${peRatio}×` : '—'}
+                </div>
+                <div style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 4 }}>
+                    Trailing TTM · via SPY
+                </div>
+            </div>
+
+            {/* Dividend Yield */}
+            <div className="card" style={{ padding: '10px 14px' }}>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    S&amp;P 500 Dividend Yield
+                </div>
+                <div style={{ fontSize: 26, fontWeight: 800, color: 'var(--text-primary)', lineHeight: 1 }}>
+                    {divYield != null ? `${divYield}%` : '—'}
+                </div>
+                <div style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 4 }}>
+                    Trailing 12-month · via SPY
+                </div>
+            </div>
+
+            {/* 200-Day MA Premium / Discount */}
+            <div className="card" style={{ padding: '10px 14px' }}>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    S&amp;P 500 vs 200-Day MA
+                </div>
+                <div style={{ fontSize: 26, fontWeight: 800, color: premiumColor, lineHeight: 1 }}>
+                    {premiumPct != null ? `${premiumSign}${premiumPct}%` : '—'}
+                </div>
+                <div style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 4 }}>
+                    {currentPrice && sma200
+                        ? `SPX ${currentPrice.toLocaleString()} · 200d MA ${sma200.toLocaleString()}`
+                        : '200-day simple moving average'}
+                </div>
+            </div>
+        </div>
+    );
+}
+
+// ── FearGreedSection — two speedometers in one card ────────────────────────
 
 function FearGreedSection({ cnn }) {
     const [crypto, setCrypto] = useState(null);
@@ -937,7 +1007,7 @@ function FearGreedSection({ cnn }) {
     }, []);
 
     return (
-        <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
+        <div className="card" style={{ marginBottom: 0, height: '100%' }}>
             <div className="card-header">
                 <span className="card-title">
                     <Gauge size={13} /> Fear &amp; Greed Indices
