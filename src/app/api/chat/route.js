@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { buildFullContext } from '@/lib/contextBuilder';
 
-const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1/models/gemini-2.5-flash:generateContent';
+const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
 
 /**
  * POST /api/chat
