@@ -100,25 +100,58 @@ async function buildSystemPrompt(tradeContext) {
     context = await buildFullContext(positions, accountInfo);
   }
 
-  const prompt = `You are a trading assistant with access to the user's Schwab brokerage data.
-You can analyze their trades, positions, and market context.
+  // Build risk summary string for options
+  const optPositions = (context.openPositions || []).filter(p => p.type === 'OPTION');
+  const pg = context.portfolioGreeks;
+  const riskSection = optPositions.length > 0 ? `
+## Options Risk (Greeks)
+Each option position includes: delta, gamma, theta ($/contract/day), vega, IV.
+thetaDollarsPerDay = theta × |qty| × 100 (sign: positive = you receive decay, negative = you pay decay)
+
+### Portfolio-level Greeks:
+${pg ? `- Total Theta: $${pg.totalThetaPerDay?.toFixed(2)}/day (${pg.totalThetaPerDay >= 0 ? 'collecting decay' : 'paying decay'})
+- Total Delta: ${pg.totalDelta?.toFixed(3)} (${pg.totalDelta > 0 ? 'net long' : pg.totalDelta < 0 ? 'net short' : 'delta neutral'})
+- Total Gamma: ${pg.totalGamma?.toFixed(4)}
+- Total Vega: ${pg.totalVega?.toFixed(3)}
+- Option positions: ${pg.positionCount}` : 'Greeks not available — market may be closed.'}
+
+### Per-position Greeks:
+${optPositions.map(p => {
+  const greekStr = [
+    p.delta  != null ? `Δ=${p.delta.toFixed(3)}`  : null,
+    p.gamma  != null ? `Γ=${p.gamma.toFixed(4)}`  : null,
+    p.theta  != null ? `Θ=$${(p.theta * Math.abs(p.qty) * 100).toFixed(2)}/d` : null,
+    p.vega   != null ? `ν=${p.vega.toFixed(3)}`   : null,
+    p.iv     != null ? `IV=${(p.iv * 100).toFixed(1)}%` : null,
+  ].filter(Boolean).join(', ');
+  return `- ${p.isShort ? 'SHORT' : 'LONG'} ${Math.abs(p.qty)}x ${p.symbol} (${p.underlying}) — ${greekStr || 'Greeks pending'} — MV: $${p.marketValue?.toFixed(2)}`;
+}).join('\n')}` : '';
+
+  const prompt = `You are an expert options trading assistant with access to the user's live Schwab brokerage data including Greeks and risk metrics.
 
 ${context.schemaDoc || ''}
 
 ## Today's Date: ${context.today || new Date().toISOString().split('T')[0]}
+
 ## Today's Market Context:
 ${JSON.stringify(context.todayMacro, null, 2)}
 
 ## Current Portfolio:
 ${JSON.stringify(context.portfolio, null, 2)}
 
-## Open Positions (${(context.openPositions || []).length}):
+## Open Positions (${(context.openPositions || []).length} total, ${optPositions.length} options):
 ${JSON.stringify(context.openPositions, null, 2)}
+${riskSection}
 
 ## Recent Trades (${(context.recentTrades || []).length} of ${context.tradeCount || 0} total, ${context.dateRange?.from} to ${context.dateRange?.to}):
 ${JSON.stringify(context.recentTrades, null, 2)}
 
-Answer questions about the user's trades and portfolio. Use the metadata (VIX regime, FOMC proximity, etc.) to provide market context for their trades. Be concise and specific.
+When asked about risk, Greeks, or exposure:
+- Summarize portfolio-level theta, delta, gamma, vega
+- Explain what each means in plain English (e.g. "You collect $X per day in theta decay")
+- Flag any concentrated risk (large delta, high gamma near expiry, etc.)
+- Relate risk to current market context (VIX regime, days to OpEx, FOMC proximity)
+Be concise, specific, and use actual numbers from the data above.
 
 ## Actions
 When the user asks to add or remove a symbol from their watchlist, respond with BOTH a natural language message AND an action JSON block at the end:

@@ -97,35 +97,11 @@ export function ChatProvider({ children }) {
 
                 setLiveContext({ accountInfo, positions, transactions });
 
-                // Fetch rich context (local trade store + metadata), merged with live positions/account
+                // Fetch rich context — server-side already fetches positions + Greeks
                 try {
                     const ctxRes = await fetch('/api/chat/context');
                     if (ctxRes.ok) {
-                        const baseCtx = await ctxRes.json();
-                        // Merge live positions and account info into the rich context
-                        setRichContext({
-                            ...baseCtx,
-                            portfolio: accountInfo
-                                ? {
-                                      equity: accountInfo.equity,
-                                      cash: accountInfo.cashBalance,
-                                      longValue: accountInfo.longMarketValue,
-                                      shortValue: accountInfo.shortMarketValue,
-                                  }
-                                : baseCtx.portfolio,
-                            openPositions:
-                                positions.length > 0
-                                    ? positions.map(p => ({
-                                          symbol: p.symbol,
-                                          description: p.description,
-                                          type: p.type,
-                                          qty: p.quantity,
-                                          avgPrice: p.avgPrice,
-                                          marketValue: p.marketValue,
-                                          dayPnl: p.dayPnl,
-                                      }))
-                                    : baseCtx.openPositions,
-                        });
+                        setRichContext(await ctxRes.json());
                     }
                 } catch {}
             } catch (err) {
