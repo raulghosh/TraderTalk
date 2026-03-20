@@ -427,11 +427,11 @@ export default function DashboardPage() {
             </div>
 
             {/* ── Row 3: Market Context + Fear & Greed (side by side) ── */}
-            <div style={{ display: 'flex', gap: 'var(--space-md)', alignItems: 'flex-start', marginBottom: 'var(--space-lg)' }}>
-                <div style={{ flex: '3 1 0', minWidth: 0 }}>
+            <div style={{ display: 'flex', gap: 'var(--space-md)', alignItems: 'stretch', marginBottom: 'var(--space-lg)' }}>
+                <div style={{ flex: '3 1 0', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
                     {todayMeta && <MarketContextPanel meta={todayMeta} noMarginBottom />}
                 </div>
-                <div style={{ flex: '2 1 0', minWidth: 0 }}>
+                <div style={{ flex: '2 1 0', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
                     <FearGreedSection cnn={todayMeta?.fearGreed} />
                 </div>
             </div>
@@ -841,7 +841,7 @@ function Speedometer({ score, label, color, title, subtitle, id = 'fg' }) {
     const ticks = [0, 36, 72, 108, 144, 180];
 
     return (
-        <div style={{ flex: 1, minWidth: 0, maxWidth: 180 }}>
+        <div style={{ flex: 1, minWidth: 0, maxWidth: 140 }}>
             {/* Title */}
             <div style={{ textAlign: 'center', marginBottom: 0 }}>
                 <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--text-primary)', letterSpacing: 0.2 }}>{title}</div>
@@ -1007,14 +1007,14 @@ function FearGreedSection({ cnn }) {
     }, []);
 
     return (
-        <div className="card" style={{ marginBottom: 0, height: '100%' }}>
+        <div className="card" style={{ marginBottom: 0, height: '100%', display: 'flex', flexDirection: 'column' }}>
             <div className="card-header">
                 <span className="card-title">
                     <Gauge size={13} /> Fear &amp; Greed Indices
                 </span>
                 <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>live · 0 = Fear · 100 = Greed</span>
             </div>
-            <div style={{ padding: '6px 16px 10px', display: 'flex', gap: 16, justifyContent: 'center' }}>
+            <div style={{ padding: '4px 12px 6px', display: 'flex', gap: 8, justifyContent: 'center', flex: 1, alignItems: 'center' }}>
                 <Speedometer
                     id="cnn"
                     score={cnn?.score ?? null}
