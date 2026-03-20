@@ -4,9 +4,10 @@ import {
     DollarSign, TrendingUp, TrendingDown, Wallet,
     ArrowUpRight, ArrowDownRight, Clock, Activity, Zap,
     BarChart2, Lock, Unlock, Target, RefreshCw, AlertTriangle,
-    Calendar, Waves,
+    Calendar, Waves, Gauge,
 } from 'lucide-react';
 import { computeRealizedPnl, computeUnrealizedPnl, filterYtd } from '@/lib/pnlUtils';
+import { fearGreedColor } from '@/lib/fearGreed';
 
 // ── helpers ──────────────────────────────────────────────────────────────
 
@@ -420,6 +421,9 @@ export default function DashboardPage() {
             {/* ── Row 3: Market Context ─────────────────────────────── */}
             {todayMeta && <MarketContextPanel meta={todayMeta} />}
 
+            {/* ── Row 3b: Fear & Greed ──────────────────────────────── */}
+            {todayMeta?.fearGreed && <FearGreedGauge fg={todayMeta.fearGreed} />}
+
             {/* ── Row 4: P&L Analysis ──────────────────────────────── */}
             <SectionHeader label="P&L Analysis" sub={`YTD ${new Date().getFullYear()} · FIFO cost basis · ${ytdTx.length} transactions`} />
 
@@ -783,6 +787,66 @@ function MarketContextPanel({ meta }) {
                     <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                         Set <code>FRED_API_KEY</code> in .env.local to enable macro regime data.
                     </span>
+                )}
+            </div>
+        </div>
+    );
+}
+
+// ── Fear & Greed Gauge ─────────────────────────────────────────────────────
+
+function FearGreedGauge({ fg }) {
+    if (!fg || fg.score === null) return null;
+    return (
+        <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
+            <div className="card-header">
+                <span className="card-title">
+                    <Gauge size={13} /> Fear &amp; Greed Index
+                </span>
+                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                    Composite &middot; {fg.availableComponents}/4 components
+                </span>
+            </div>
+            <div style={{ padding: '12px 16px' }}>
+                {/* Score + label row */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 12 }}>
+                    <div style={{ fontSize: 48, fontWeight: 800, lineHeight: 1, color: fg.color }}>
+                        {fg.score}
+                    </div>
+                    <div>
+                        <div style={{ fontSize: 16, fontWeight: 700, color: fg.color }}>{fg.label}</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                            0 = Extreme Fear &middot; 100 = Extreme Greed
+                        </div>
+                    </div>
+                </div>
+                {/* Progress bar */}
+                <div style={{ height: 8, borderRadius: 99, background: 'rgba(255,255,255,0.06)', marginBottom: 12, overflow: 'hidden' }}>
+                    <div style={{
+                        height: '100%', width: `${fg.score}%`, borderRadius: 99,
+                        background: 'linear-gradient(90deg, #ef4444 0%, #f97316 25%, #f59e0b 45%, #6ee7b7 60%, #10b981 80%)',
+                        transition: 'width 0.8s ease',
+                    }} />
+                </div>
+                {/* Component pills */}
+                {fg.components?.length > 0 && (
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        {fg.components.map(c => (
+                            <div key={c.name} style={{
+                                display: 'flex', flexDirection: 'column', alignItems: 'center',
+                                padding: '6px 10px', borderRadius: 8, minWidth: 80, textAlign: 'center',
+                                background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.06)',
+                            }}>
+                                <span style={{ fontSize: 16, fontWeight: 700, color: fearGreedColor(c.score) }}>{c.score}</span>
+                                <span style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>{c.name}</span>
+                                {c.value !== null && c.value !== undefined && (
+                                    <span style={{ fontSize: 9, color: 'rgba(255,255,255,0.3)' }}>
+                                        {typeof c.value === 'number' ? c.value.toFixed(2) : c.value}
+                                    </span>
+                                )}
+                            </div>
+                        ))}
+                    </div>
                 )}
             </div>
         </div>

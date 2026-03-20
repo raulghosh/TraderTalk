@@ -44,6 +44,7 @@ next-env.d.ts
 /data/trades.json
 /data/strategies.json
 /data/metadata.json
+/data/watchlist.json
 
 # HTTPS dev certificates
 certificates

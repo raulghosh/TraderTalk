@@ -9,6 +9,7 @@
 
 import { NextResponse } from 'next/server';
 import { enrichAll, enrichDates, getMetadataFromCache } from '@/lib/metadataEnricher';
+import { computeFearGreed } from '@/lib/fearGreed';
 
 // ── GET ────────────────────────────────────────────────────────────────────
 
@@ -24,12 +25,15 @@ export async function GET(request) {
         if (!cached.fedFundsRate) {
             try {
                 const full = await enrichAll(date, { fetchMacro: true });
-                return NextResponse.json({ metadata: full });
+                const fg = computeFearGreed(full);
+                return NextResponse.json({ metadata: { ...full, fearGreed: fg } });
             } catch {
-                return NextResponse.json({ metadata: cached });
+                const fg = computeFearGreed(cached);
+                return NextResponse.json({ metadata: { ...cached, fearGreed: fg } });
             }
         }
-        return NextResponse.json({ metadata: cached });
+        const fg = computeFearGreed(cached);
+        return NextResponse.json({ metadata: { ...cached, fearGreed: fg } });
     }
 
     if (dates) {

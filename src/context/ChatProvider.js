@@ -164,6 +164,12 @@ export function ChatProvider({ children }) {
 
             const data = await res.json();
             responseText = data.response;
+            if (data.action?.added || data.action?.removed) {
+                window.dispatchEvent(new CustomEvent('watchlist-updated'));
+            }
+            if (data.action?.type === 'chart' && data.action?.url) {
+                window.open(data.action.url, '_blank');
+            }
         } catch (err) {
             console.warn('[Chat] Gemini unavailable, using fallback:', err.message);
             responseText = generateFallbackResponse(text, liveContext, richContext);

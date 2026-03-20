@@ -4,13 +4,15 @@ import Link from 'next/link';
 import { useState } from 'react';
 import {
     LayoutDashboard, MessageSquare, BookOpen, Plug,
-    Plus, ChevronDown, FolderOpen
+    Plus, ChevronDown, FolderOpen, Star, BarChart2
 } from 'lucide-react';
 import { useWorkspace } from '@/context/WorkspaceProvider';
 
 const navItems = [
     { label: 'Overview', href: '/dashboard', icon: LayoutDashboard, section: 'main' },
     { label: 'Trade Journal', href: '/positions', icon: BookOpen, section: 'main' },
+    { label: 'Watchlist', href: '/watchlist', icon: Star, section: 'main' },
+    { label: 'Charts', href: '/charts', icon: BarChart2, section: 'main' },
     { label: 'Ask Plasma', href: '/chat', icon: MessageSquare, section: 'main' },
     { label: 'Integrations', href: '/settings/integrations', icon: Plug, section: 'settings' },
 ];
