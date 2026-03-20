@@ -23,13 +23,17 @@ function IntegrationsContent() {
     const checkStatus = async () => {
         setChecking(true);
         try {
-            const res = await fetch('/api/schwab/status');
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 5000);
+            const res = await fetch('/api/schwab/status', { signal: controller.signal });
+            clearTimeout(timeout);
             const data = await res.json();
             setConnected(data.connected);
         } catch {
             setConnected(false);
+        } finally {
+            setChecking(false);
         }
-        setChecking(false);
     };
 
     const handleConnect = () => {

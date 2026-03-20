@@ -31,13 +31,20 @@ export async function GET(request) {
     const encrypted = encrypt(JSON.stringify(tokens));
 
     // Build the redirect response and set the cookie DIRECTLY on it
-    // This is the reliable approach in Next.js App Router — cookies().set()
-    // inside a utility function may not attach to the redirect response.
-    const redirectUrl = new URL('/settings/integrations?status=success', request.url);
+    // We force the redirect to '127.0.0.1' because Schwab only allows 127.0.0.1 callbacks.
+    // This ensures the cookie domain (set by the 127.0.0.1 callback) matches the app you're looking at.
+    const origin = process.env.NODE_ENV === 'production' 
+      ? new URL(request.url).origin 
+      : 'https://127.0.0.1:3000';
+      
+    const redirectUrl = new URL('/settings/integrations?status=success', origin);
     const response = NextResponse.redirect(redirectUrl);
+    
+    // secure: true when running over HTTPS (--experimental-https or production)
+    const isHttps = request.url.startsWith('https://');
     response.cookies.set(COOKIE_NAME, encrypted, {
       httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
+      secure: isHttps || process.env.NODE_ENV === 'production',
       sameSite: 'lax',
       path: '/',
       maxAge: 60 * 60 * 24 * 7, // 7 days

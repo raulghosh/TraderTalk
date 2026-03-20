@@ -48,10 +48,16 @@ function decrypt(encryptedText) {
 export async function getTokens() {
   const cookieStore = await cookies();
   const tokenCookie = cookieStore.get(COOKIE_NAME);
-  if (!tokenCookie) return null;
+  if (!tokenCookie) {
+    console.log('[Auth] No schwab_tokens cookie found');
+    return null;
+  }
   try {
-    return JSON.parse(decrypt(tokenCookie.value));
-  } catch {
+    const parsed = JSON.parse(decrypt(tokenCookie.value));
+    console.log('[Auth] Token decrypted OK — accessToken:', parsed.accessToken?.substring(0, 12) + '...');
+    return parsed;
+  } catch (err) {
+    console.error('[Auth] Cookie decrypt FAILED:', err.message, '— cookie length:', tokenCookie.value?.length);
     return null;
   }
 }
@@ -59,9 +65,11 @@ export async function getTokens() {
 export async function setTokens(tokens) {
   const cookieStore = await cookies();
   const encrypted = encrypt(JSON.stringify(tokens));
+  // secure: true whenever HTTPS is active (--experimental-https dev or production)
+  const isHttps = process.env.NODE_ENV === 'production' || process.env.HTTPS === 'true';
   cookieStore.set(COOKIE_NAME, encrypted, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
+    secure: isHttps,
     sameSite: 'lax',
     path: '/',
     maxAge: 60 * 60 * 24 * 7, // 7 days (refresh token lifetime)
