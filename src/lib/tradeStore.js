@@ -46,6 +46,46 @@ export function readTrades() {
     return readJson(TRADES_FILE, TRADES_DEFAULT);
 }
 
+/** Clear the entire trade store — used before a force re-sync. */
+export function clearTrades() {
+    writeJson(TRADES_FILE, TRADES_DEFAULT);
+}
+
+/**
+ * Derive instruction from Schwab transfer item fields.
+ *
+ * Schwab Trader API v1 uses `positionEffect` ("OPENING" / "CLOSING") + `amount` sign
+ * instead of the old TDA `instruction` field (BUY_TO_OPEN, SELL_TO_CLOSE, etc).
+ *
+ * Mapping:
+ *   OPENING  + amount > 0 → BUY_TO_OPEN  (long entry)
+ *   OPENING  + amount < 0 → SELL_TO_OPEN (short entry — selling premium)
+ *   CLOSING  + amount > 0 → BUY_TO_CLOSE (covering a short)
+ *   CLOSING  + amount < 0 → SELL_TO_CLOSE (selling out a long)
+ *
+ * Falls back to raw `instruction` field if present (TDA compat),
+ * then to amount sign heuristic (BUY / SELL) as last resort.
+ */
+function deriveInstruction(item) {
+    // 1) Try the old-style instruction field first (TDA backwards compat)
+    const rawInstr = (item.instruction || '').toUpperCase().trim();
+    if (rawInstr && rawInstr !== 'NONE') return rawInstr;
+
+    // 2) Derive from positionEffect + amount sign (Schwab Trader API v1)
+    const effect = (item.positionEffect || '').toUpperCase().trim();
+    const amt    = item.amount || 0;
+
+    if (effect === 'OPENING') {
+        return amt >= 0 ? 'BUY_TO_OPEN' : 'SELL_TO_OPEN';
+    }
+    if (effect === 'CLOSING') {
+        return amt >= 0 ? 'BUY_TO_CLOSE' : 'SELL_TO_CLOSE';
+    }
+
+    // 3) Fallback: plain BUY / SELL from amount sign
+    return amt >= 0 ? 'BUY' : 'SELL';
+}
+
 /**
  * Merge new Schwab transactions into the local store.
  * Deduplicates by trade id (Schwab activityId or transactionId).
@@ -64,9 +104,11 @@ export function syncTrades(schwabTransactions, accountHash) {
         const legs = (tx.transferItems || [])
             .filter(it => it.amount && it.price)
             .map(it => ({
-                instruction:      (it.instruction || '').toUpperCase(),
+                instruction:      deriveInstruction(it),
                 amount:           it.amount,
                 price:            it.price,
+                cost:             it.cost || 0,
+                positionEffect:   (it.positionEffect || '').toUpperCase(),
                 symbol:           it.instrument?.symbol || '',
                 assetType:        it.instrument?.assetType || 'EQUITY',
                 underlyingSymbol: it.instrument?.underlyingSymbol || it.instrument?.symbol || '',

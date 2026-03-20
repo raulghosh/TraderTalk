@@ -30,7 +30,7 @@ export async function GET() {
         // Fetch SPY fundamentals and SPX price history in parallel
         const [fundData, histData] = await Promise.all([
             schwabFetch('/marketdata/instruments?symbol=SPY&projection=fundamental'),
-            schwabFetch('/marketdata/pricehistory?symbol=%24SPX&periodType=year&period=1&frequencyType=daily&frequency=1'),
+            schwabFetch('/marketdata/pricehistory?symbol=%24SPX&periodType=year&period=2&frequencyType=daily&frequency=1'),
         ]);
 
         // ── SPY fundamentals ──────────────────────────────────────────────

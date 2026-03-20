@@ -6,7 +6,7 @@ import {
     BarChart2, Lock, Unlock, Target, RefreshCw, AlertTriangle,
     Calendar, Waves, Gauge,
 } from 'lucide-react';
-import { computeRealizedPnl, computeUnrealizedPnl, filterYtd } from '@/lib/pnlUtils';
+import { computeRealizedPnl, computeUnrealizedPnl, computeDailyRealizedPnl, filterYtd } from '@/lib/pnlUtils';
 import { fearGreedColor } from '@/lib/fearGreed';
 
 // ── helpers ──────────────────────────────────────────────────────────────
@@ -19,26 +19,15 @@ function fmtPnl(v, decimals = 0) {
     return `${sign}${v < 0 ? '-' : ''}${fmtMoney(v, decimals)}`;
 }
 
-/**
- * Build daily P&L from raw Schwab transactions.
- * Each transaction's netAmount contributes to the day it was traded.
- * Returns [ { date: 'YYYY-MM-DD', pnl: number, cumulative: number } ] sorted ascending.
- */
-function buildDailyPnl(transactions) {
-    const daily = {};
-    for (const tx of transactions) {
-        const d = (tx.tradeDate || tx.transactionDate || '').split('T')[0];
-        if (!d) continue;
-        daily[d] = (daily[d] || 0) + (tx.netAmount || 0);
-    }
-
-    const sorted = Object.entries(daily)
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([date, pnl]) => ({ date, pnl }));
-
-    let cum = 0;
-    return sorted.map(row => { cum += row.pnl; return { ...row, cumulative: cum }; });
-}
+// ETF recommendations — cheapest by category
+const ETF_PICKS = [
+    { category: 'S&P 500',       symbol: 'VOO',  name: 'Vanguard S&P 500 ETF',            er: '0.03%' },
+    { category: 'S&P 500',       symbol: 'SPLG', name: 'SPDR Portfolio S&P 500 ETF',       er: '0.02%' },
+    { category: 'NASDAQ 100',    symbol: 'QQQM', name: 'Invesco NASDAQ 100 ETF',           er: '0.15%' },
+    { category: 'Russell 2000',  symbol: 'VTWO', name: 'Vanguard Russell 2000 ETF',        er: '0.10%' },
+    { category: 'Semiconductors',symbol: 'SMH',  name: 'VanEck Semiconductor ETF',         er: '0.35%' },
+    { category: 'Semiconductors',symbol: 'SOXX', name: 'iShares Semiconductor ETF',        er: '0.35%' },
+];
 
 // ── main ─────────────────────────────────────────────────────────────────
 
@@ -46,7 +35,9 @@ export default function DashboardPage() {
     const [accountData,  setAccountData]  = useState(null);
     const [positions,    setPositions]    = useState([]);
     const [transactions, setTransactions] = useState([]);  // local store trades
-    const [liveTransactions, setLiveTx]  = useState([]);  // recent from Schwab (for table)
+    const [liveTransactions, setLiveTx]  = useState([]);  // for P&L fallback only
+    const [watchlistItems, setWatchlist] = useState([]);
+    const [etfQuotes,      setEtfQuotes] = useState({});
     const [isLive,       setIsLive]       = useState(false);
     const [loading,      setLoading]      = useState(true);
     const [lastSyncAt,   setLastSyncAt]   = useState(null);
@@ -158,6 +149,23 @@ export default function DashboardPage() {
                         if (!vitalsData.error) setMarketVitals(vitalsData);
                     }
                 } catch {}
+
+                // Fetch watchlist + ETF quotes in parallel
+                try {
+                    const etfSymbols = [...new Set(ETF_PICKS.map(e => e.symbol))].join(',');
+                    const [wlRes, etfRes] = await Promise.all([
+                        fetch('/api/watchlist'),
+                        fetch(`/api/schwab/quotes?symbols=${encodeURIComponent(etfSymbols)}`),
+                    ]);
+                    if (wlRes.ok) {
+                        const wl = await wlRes.json();
+                        setWatchlist(wl.items || []);
+                    }
+                    if (etfRes.ok) {
+                        const eq = await etfRes.json();
+                        setEtfQuotes(eq || {});
+                    }
+                } catch {}
             } catch (err) {
                 console.error('[Dashboard]', err);
             } finally {
@@ -228,8 +236,8 @@ export default function DashboardPage() {
     const optionsFuturesPnl = realized.options + realized.futures + unrealized.options + unrealized.futures;
     const stocksPnl         = realized.equity  + unrealized.equity;
 
-    // ── daily MTM data ───────────────────────────────────────────────
-    const dailyData = useMemo(() => buildDailyPnl(ytdTx), [ytdTx]);
+    // ── daily MTM data (FIFO-matched realized P&L per day) ───────────
+    const dailyData = useMemo(() => computeDailyRealizedPnl(txForPnl), [txForPnl]);
 
     // ── MTM chart ─────────────────────────────────────────────────────
     useEffect(() => {
@@ -305,21 +313,7 @@ export default function DashboardPage() {
         return cleanup;
     }, [dailyData]);
 
-    // ── recent trades for table (use live transactions) ───────────────
-    const recentTrades = useMemo(() => liveTransactions.slice(0, 10).map(tx => {
-        const item = tx.transferItems?.[0] || {};
-        const inst = item.instrument || {};
-        return {
-            id:          tx.activityId || tx.transactionId || Math.random(),
-            date:        tx.tradeDate || tx.transactionDate || '',
-            symbol:      inst.symbol || 'N/A',
-            description: tx.description || inst.description || '',
-            amount:      tx.netAmount   || 0,
-            quantity:    item.amount    || 0,
-            price:       item.price     || 0,
-            legCount:    (tx.transferItems || []).filter(i => i.amount && i.price).length,
-        };
-    }), [liveTransactions]);
+    // (Recent Transactions section removed — replaced with Watchlist below)
 
     // ── render ────────────────────────────────────────────────────────
     if (loading) return (
@@ -502,49 +496,75 @@ export default function DashboardPage() {
                 )}
             </div>
 
-            {/* ── Recent Trades table ───────────────────────────────── */}
-            <div className="card">
+            {/* ── Watchlist ────────────────────────────────────────── */}
+            <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
                 <div className="card-header">
-                    <span className="card-title"><Clock size={13} /> Recent Transactions</span>
-                    <span className="badge badge-blue">{recentTrades.length}</span>
+                    <span className="card-title"><Activity size={13} /> Watchlist</span>
+                    <a href="/watchlist" style={{ fontSize: 10, color: 'var(--accent-primary)', textDecoration: 'none' }}>
+                        Manage →
+                    </a>
                 </div>
-                {recentTrades.length > 0 ? (
+                {watchlistItems.length > 0 ? (
                     <table className="data-table">
                         <thead>
-                            <tr><th>Date & Time</th><th>Symbol</th><th>Description</th><th>Qty</th><th>Price</th><th>Net Amount</th></tr>
+                            <tr><th>Symbol</th><th>Last</th><th>Change</th><th>Change %</th><th>Volume</th></tr>
                         </thead>
                         <tbody>
-                            {recentTrades.map(t => (
-                                <tr key={t.id}>
-                                    <td style={{ color: 'var(--text-muted)', fontSize: 11, whiteSpace: 'nowrap' }}>
-                                        {t.date ? new Date(t.date).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'}
+                            {watchlistItems.map(w => (
+                                <tr key={w.symbol}>
+                                    <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>{w.symbol}</td>
+                                    <td style={{ fontSize: 12 }}>{w.quote?.lastPrice != null ? `$${w.quote.lastPrice.toFixed(2)}` : '—'}</td>
+                                    <td className={(w.quote?.netChange || 0) >= 0 ? 'stat-positive' : 'stat-negative'} style={{ fontSize: 12 }}>
+                                        {w.quote?.netChange != null ? `${w.quote.netChange >= 0 ? '+' : ''}${w.quote.netChange.toFixed(2)}` : '—'}
                                     </td>
-                                    <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>
-                                        {t.symbol.length > 10 ? t.symbol.substring(0, 6).trim() : t.symbol}
-                                        {t.legCount > 1 && (
-                                            <span style={{ marginLeft: 4, fontSize: 10, color: 'var(--accent-primary)', background: 'var(--accent-glow)', padding: '1px 4px', borderRadius: 99 }}>
-                                                {t.legCount}L
-                                            </span>
-                                        )}
+                                    <td className={(w.quote?.netPercentChangeInDouble || 0) >= 0 ? 'stat-positive' : 'stat-negative'} style={{ fontSize: 12 }}>
+                                        {w.quote?.netPercentChangeInDouble != null ? `${w.quote.netPercentChangeInDouble >= 0 ? '+' : ''}${w.quote.netPercentChangeInDouble.toFixed(2)}%` : '—'}
                                     </td>
-                                    <td style={{ fontSize: 11, color: 'var(--text-muted)', maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                        {t.description}
-                                    </td>
-                                    <td style={{ fontSize: 12 }}>{t.quantity}</td>
-                                    <td style={{ fontSize: 12 }}>${t.price.toFixed(2)}</td>
-                                    <td className={t.amount >= 0 ? 'stat-positive' : 'stat-negative'}>
-                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 12 }}>
-                                            {t.amount >= 0 ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
-                                            {fmtPnl(t.amount, 2)}
-                                        </span>
+                                    <td style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                                        {w.quote?.totalVolume != null ? w.quote.totalVolume.toLocaleString() : '—'}
                                     </td>
                                 </tr>
                             ))}
                         </tbody>
                     </table>
                 ) : (
-                    <p style={{ padding: 20, color: 'var(--text-muted)', textAlign: 'center', fontSize: 13 }}>No recent transactions found.</p>
+                    <p style={{ padding: 20, color: 'var(--text-muted)', textAlign: 'center', fontSize: 13 }}>
+                        No watchlist items. Ask the chatbot &ldquo;add AAPL to watchlist&rdquo; or <a href="/watchlist" style={{ color: 'var(--accent-primary)' }}>manage here</a>.
+                    </p>
                 )}
+            </div>
+
+            {/* ── ETF Quick Reference ────────────────────────────── */}
+            <div className="card">
+                <div className="card-header">
+                    <span className="card-title"><Zap size={13} /> Lowest-Cost Index ETFs</span>
+                    <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>static picks · AI recs coming soon</span>
+                </div>
+                <table className="data-table">
+                    <thead>
+                        <tr><th>Index</th><th>ETF</th><th>Name</th><th>Exp. Ratio</th><th>Last</th><th>Day Chg</th></tr>
+                    </thead>
+                    <tbody>
+                        {ETF_PICKS.map(e => {
+                            const q = etfQuotes?.[e.symbol]?.quote || {};
+                            const chg = q.netChange || 0;
+                            return (
+                                <tr key={e.symbol}>
+                                    <td style={{ fontSize: 11, color: 'var(--text-muted)' }}>{e.category}</td>
+                                    <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>{e.symbol}</td>
+                                    <td style={{ fontSize: 11, color: 'var(--text-muted)', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                        {e.name}
+                                    </td>
+                                    <td style={{ fontSize: 12 }}>{e.er}</td>
+                                    <td style={{ fontSize: 12 }}>{q.lastPrice ? `$${q.lastPrice.toFixed(2)}` : '—'}</td>
+                                    <td className={chg >= 0 ? 'stat-positive' : 'stat-negative'} style={{ fontSize: 12 }}>
+                                        {q.netChange != null ? `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}` : '—'}
+                                    </td>
+                                </tr>
+                            );
+                        })}
+                    </tbody>
+                </table>
             </div>
         </div>
     );
