@@ -7,7 +7,7 @@ import {
     Calendar, Waves, Gauge,
 } from 'lucide-react';
 import { computeRealizedPnl, computeUnrealizedPnl, filterYtd } from '@/lib/pnlUtils';
-import { fearGreedColor } from '@/lib/fearGreed';
+import { fearGreedColor, fearGreedLabel, computeFearGreed } from '@/lib/fearGreed';
 
 // ── helpers ──────────────────────────────────────────────────────────────
 
@@ -422,7 +422,7 @@ export default function DashboardPage() {
             {todayMeta && <MarketContextPanel meta={todayMeta} />}
 
             {/* ── Row 3b: Fear & Greed ──────────────────────────────── */}
-            {todayMeta?.fearGreed && <FearGreedGauge fg={todayMeta.fearGreed} />}
+            <FearGreedSection cnn={todayMeta?.fearGreed} todayMeta={todayMeta} />
 
             {/* ── Row 4: P&L Analysis ──────────────────────────────── */}
             <SectionHeader label="P&L Analysis" sub={`YTD ${new Date().getFullYear()} · FIFO cost basis · ${ytdTx.length} transactions`} />
@@ -793,64 +793,187 @@ function MarketContextPanel({ meta }) {
     );
 }
 
-// ── Fear & Greed Gauge ─────────────────────────────────────────────────────
+// ── Fear & Greed Speedometer ────────────────────────────────────────────────
 
-function FearGreedGauge({ fg }) {
-    if (!fg || fg.score === null) return null;
+/**
+ * SVG speedometer dial — replicates CNN's classic half-circle gauge.
+ * score: 0–100 | id: unique string for SVG gradient ID namespacing
+ */
+function Speedometer({ score, label, color, title, subtitle, id = 'fg' }) {
+    const cx = 100, cy = 95;
+    const outerR = 78, innerR = 56, midR = 67, sw = outerR - innerR;
+
+    const toRad = d => d * Math.PI / 180;
+    const pt = (r, deg) => [
+        cx + r * Math.cos(toRad(deg)),
+        cy - r * Math.sin(toRad(deg)),
+    ];
+    // Arc path from fromDeg → toDeg going through the top (clockwise in SVG = sweep 1)
+    const arc = (r, fromDeg, toDeg) => {
+        const [x1, y1] = pt(r, fromDeg);
+        const [x2, y2] = pt(r, toDeg);
+        const large = Math.abs(fromDeg - toDeg) > 180 ? 1 : 0;
+        return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+    };
+
+    // Needle angle: score 0 → 180° (left), score 100 → 0° (right)
+    const needleDeg = score != null ? 180 - score * 1.8 : 90;
+    const [ntx, nty] = pt(innerR - 4, needleDeg);   // needle tip
+    const [nb1x, nb1y] = pt(5, needleDeg + 90);      // base left
+    const [nb2x, nb2y] = pt(5, needleDeg - 90);      // base right
+
+    // Zone tick marks at zone boundaries
+    const ticks = [0, 36, 72, 108, 144, 180];
+
+    return (
+        <div style={{ flex: 1, minWidth: 0 }}>
+            {/* Title */}
+            <div style={{ textAlign: 'center', marginBottom: 2 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-primary)', letterSpacing: 0.2 }}>{title}</div>
+                {subtitle && <div style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 1 }}>{subtitle}</div>}
+            </div>
+
+            <svg viewBox="0 0 200 118" style={{ width: '100%', display: 'block' }}>
+                <defs>
+                    {/* Gradient mapped along the arc (left=fear → right=greed) */}
+                    <linearGradient id={`${id}-grad`} x1="0%" y1="0%" x2="100%" y2="0%">
+                        <stop offset="0%"   stopColor="#dc2626" />
+                        <stop offset="25%"  stopColor="#f97316" />
+                        <stop offset="50%"  stopColor="#eab308" />
+                        <stop offset="75%"  stopColor="#84cc16" />
+                        <stop offset="100%" stopColor="#16a34a" />
+                    </linearGradient>
+                </defs>
+
+                {/* Background track */}
+                <path d={arc(midR, 180, 0)} fill="none"
+                    stroke="rgba(255,255,255,0.07)" strokeWidth={sw} strokeLinecap="round" />
+
+                {/* Gradient color track */}
+                {score != null && (
+                    <path d={arc(midR, 180, 0)} fill="none"
+                        stroke={`url(#${id}-grad)`} strokeWidth={sw} strokeLinecap="round" opacity={0.9} />
+                )}
+
+                {/* Zone boundary tick marks */}
+                {ticks.map(deg => {
+                    const [ox, oy] = pt(outerR + 1, deg);
+                    const [ix, iy] = pt(innerR - 1, deg);
+                    return <line key={deg} x1={ox.toFixed(1)} y1={oy.toFixed(1)}
+                        x2={ix.toFixed(1)} y2={iy.toFixed(1)}
+                        stroke="rgba(0,0,0,0.5)" strokeWidth={1.5} />;
+                })}
+
+                {/* Zone labels */}
+                {[
+                    { text: 'Ext. Fear',  deg: 162 },
+                    { text: 'Fear',       deg: 126 },
+                    { text: 'Neutral',    deg: 90  },
+                    { text: 'Greed',      deg: 54  },
+                    { text: 'Ext. Greed', deg: 18  },
+                ].map(z => {
+                    const [lx, ly] = pt(outerR + 12, z.deg);
+                    return (
+                        <text key={z.text} x={lx.toFixed(1)} y={ly.toFixed(1)}
+                            textAnchor="middle" fontSize={6.5} fill="rgba(255,255,255,0.38)"
+                            dominantBaseline="middle">
+                            {z.text}
+                        </text>
+                    );
+                })}
+
+                {/* Needle */}
+                {score != null && (
+                    <>
+                        <polygon
+                            points={`${ntx.toFixed(1)},${nty.toFixed(1)} ${nb1x.toFixed(1)},${nb1y.toFixed(1)} ${nb2x.toFixed(1)},${nb2y.toFixed(1)}`}
+                            fill="white" opacity={0.92}
+                        />
+                        <circle cx={cx} cy={cy} r={5.5} fill="white" opacity={0.95} />
+                        <circle cx={cx} cy={cy} r={2.5} fill="#111" />
+                    </>
+                )}
+
+                {/* Score */}
+                {score != null ? (
+                    <>
+                        <text x={cx} y={cy + 14} textAnchor="middle"
+                            fontSize={28} fontWeight="800" fill={color}
+                            style={{ fontFamily: 'inherit' }}>
+                            {score}
+                        </text>
+                        <text x={cx} y={cy + 26} textAnchor="middle"
+                            fontSize={8.5} fontWeight="600" fill={color}>
+                            {label}
+                        </text>
+                    </>
+                ) : (
+                    <text x={cx} y={cy + 18} textAnchor="middle"
+                        fontSize={10} fill="rgba(255,255,255,0.25)">
+                        No data
+                    </text>
+                )}
+
+                {/* Bottom axis labels */}
+                <text x={cx - outerR + 2} y={112} textAnchor="start" fontSize={6.5}
+                    fill="rgba(255,255,255,0.25)">0 Fear</text>
+                <text x={cx + outerR - 2} y={112} textAnchor="end" fontSize={6.5}
+                    fill="rgba(255,255,255,0.25)">100 Greed</text>
+            </svg>
+        </div>
+    );
+}
+
+// ── FearGreedSection — three speedometers in one card ─────────────────────
+
+function FearGreedSection({ cnn, todayMeta }) {
+    const [crypto, setCrypto] = useState(null);
+
+    useEffect(() => {
+        fetch('/api/fear-greed/crypto')
+            .then(r => r.ok ? r.json() : null)
+            .then(d => d && !d.error && setCrypto(d))
+            .catch(() => null);
+    }, []);
+
+    // Macro index computed from metadata (VIX, yield curve, HY spread)
+    const macro = todayMeta ? computeFearGreed(todayMeta) : null;
+
     return (
         <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
             <div className="card-header">
                 <span className="card-title">
-                    <Gauge size={13} /> Fear &amp; Greed Index
+                    <Gauge size={13} /> Fear &amp; Greed Indices
                 </span>
-                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                    {fg.source === 'CNN' ? 'CNN' : 'Composite'} &middot; live
-                </span>
+                <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>live · 0 = Fear · 100 = Greed</span>
             </div>
-            <div style={{ padding: '12px 16px' }}>
-                {/* Score + label row */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 12 }}>
-                    <div style={{ fontSize: 48, fontWeight: 800, lineHeight: 1, color: fg.color }}>
-                        {fg.score}
-                    </div>
-                    <div>
-                        <div style={{ fontSize: 16, fontWeight: 700, color: fg.color }}>{fg.label}</div>
-                        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
-                            0 = Extreme Fear &middot; 100 = Extreme Greed
-                        </div>
-                    </div>
-                </div>
-                {/* Progress bar */}
-                <div style={{ height: 8, borderRadius: 99, background: 'rgba(255,255,255,0.06)', marginBottom: 12, overflow: 'hidden' }}>
-                    <div style={{
-                        height: '100%', width: `${fg.score}%`, borderRadius: 99,
-                        background: 'linear-gradient(90deg, #ef4444 0%, #f97316 25%, #f59e0b 45%, #6ee7b7 60%, #10b981 80%)',
-                        transition: 'width 0.8s ease',
-                    }} />
-                </div>
-                {/* Component pills */}
-                {fg.components?.length > 0 && (
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        {fg.components.map(c => {
-                            const diff = fg.score - c.score;
-                            const arrow = diff > 0 ? '▲' : diff < 0 ? '▼' : '—';
-                            const arrowColor = diff > 0 ? '#10b981' : diff < 0 ? '#ef4444' : 'var(--text-muted)';
-                            return (
-                                <div key={c.name} style={{
-                                    display: 'flex', flexDirection: 'column', alignItems: 'center',
-                                    padding: '6px 10px', borderRadius: 8, minWidth: 80, textAlign: 'center',
-                                    background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.06)',
-                                }}>
-                                    <span style={{ fontSize: 16, fontWeight: 700, color: fearGreedColor(c.score) }}>{c.score}</span>
-                                    <span style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>{c.name}</span>
-                                    <span style={{ fontSize: 9, color: arrowColor, marginTop: 1 }}>
-                                        {arrow} {Math.abs(diff)}
-                                    </span>
-                                </div>
-                            );
-                        })}
-                    </div>
-                )}
+            <div style={{ padding: '8px 12px 12px', display: 'flex', gap: 8 }}>
+                <Speedometer
+                    id="cnn"
+                    score={cnn?.score ?? null}
+                    label={cnn?.label ?? ''}
+                    color={cnn?.color ?? 'var(--text-muted)'}
+                    title="CNN Fear & Greed"
+                    subtitle="US Equities"
+                />
+                <div style={{ width: 1, background: 'rgba(255,255,255,0.06)', alignSelf: 'stretch' }} />
+                <Speedometer
+                    id="crypto"
+                    score={crypto?.score ?? null}
+                    label={crypto?.label ?? ''}
+                    color={crypto?.color ?? 'var(--text-muted)'}
+                    title="Crypto Fear & Greed"
+                    subtitle="Alternative.me · Bitcoin"
+                />
+                <div style={{ width: 1, background: 'rgba(255,255,255,0.06)', alignSelf: 'stretch' }} />
+                <Speedometer
+                    id="macro"
+                    score={macro?.score ?? null}
+                    label={macro?.label ?? ''}
+                    color={macro?.color ?? 'var(--text-muted)'}
+                    title="Macro Conditions"
+                    subtitle="VIX · Yield Curve · HY Spread"
+                />
             </div>
         </div>
     );
