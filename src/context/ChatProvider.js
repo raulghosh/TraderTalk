@@ -32,6 +32,7 @@ function chatReducer(state, action) {
 export function ChatProvider({ children }) {
     const [state, dispatch] = useReducer(chatReducer, initialState);
     const [liveContext, setLiveContext] = useState(null);
+    const [richContext, setRichContext] = useState(null);
 
     // Fetch live data for RAG context
     useEffect(() => {
@@ -95,6 +96,38 @@ export function ChatProvider({ children }) {
                 } catch {}
 
                 setLiveContext({ accountInfo, positions, transactions });
+
+                // Fetch rich context (local trade store + metadata), merged with live positions/account
+                try {
+                    const ctxRes = await fetch('/api/chat/context');
+                    if (ctxRes.ok) {
+                        const baseCtx = await ctxRes.json();
+                        // Merge live positions and account info into the rich context
+                        setRichContext({
+                            ...baseCtx,
+                            portfolio: accountInfo
+                                ? {
+                                      equity: accountInfo.equity,
+                                      cash: accountInfo.cashBalance,
+                                      longValue: accountInfo.longMarketValue,
+                                      shortValue: accountInfo.shortMarketValue,
+                                  }
+                                : baseCtx.portfolio,
+                            openPositions:
+                                positions.length > 0
+                                    ? positions.map(p => ({
+                                          symbol: p.symbol,
+                                          description: p.description,
+                                          type: p.type,
+                                          qty: p.quantity,
+                                          avgPrice: p.avgPrice,
+                                          marketValue: p.marketValue,
+                                          dayPnl: p.dayPnl,
+                                      }))
+                                    : baseCtx.openPositions,
+                        });
+                    }
+                } catch {}
             } catch (err) {
                 console.warn('[ChatProvider] Could not fetch live context:', err.message);
             }
@@ -121,7 +154,7 @@ export function ChatProvider({ children }) {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     message: text,
-                    tradeContext: liveContext || {},
+                    tradeContext: richContext || liveContext || {},
                 }),
             });
 
@@ -133,7 +166,7 @@ export function ChatProvider({ children }) {
             responseText = data.response;
         } catch (err) {
             console.warn('[Chat] Gemini unavailable, using fallback:', err.message);
-            responseText = generateFallbackResponse(text, liveContext);
+            responseText = generateFallbackResponse(text, liveContext || richContext);
         }
 
         const assistantMsg = {

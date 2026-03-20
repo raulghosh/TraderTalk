@@ -50,11 +50,35 @@ export default function DashboardPage() {
     const [loading,      setLoading]      = useState(true);
     const [lastSyncAt,   setLastSyncAt]   = useState(null);
     const [todayMeta,    setTodayMeta]    = useState(null);
+    const [syncing,      setSyncing]      = useState(false);
+    const [syncError,    setSyncError]    = useState(null);
 
     const mtmChartRef  = useRef(null);
     const cumChartRef  = useRef(null);
     const mtmChart     = useRef(null);
     const cumChart     = useRef(null);
+
+    // ── sync trades ───────────────────────────────────────────────────
+    async function syncTrades() {
+        setSyncing(true);
+        setSyncError(null);
+        try {
+            const res = await fetch('/api/trades/sync', { method: 'POST' });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Sync failed');
+            // Re-fetch local store trades
+            const tradesRes = await fetch('/api/trades');
+            if (tradesRes.ok) {
+                const td = await tradesRes.json();
+                setTransactions(td.trades || []);
+                setLastSyncAt(td.lastSyncAt);
+            }
+        } catch (err) {
+            setSyncError(err.message);
+        } finally {
+            setSyncing(false);
+        }
+    }
 
     // ── fetch ──────────────────────────────────────────────────────────
     useEffect(() => {
@@ -166,7 +190,7 @@ export default function DashboardPage() {
     })), [txSource]);
 
     const ytdTx      = useMemo(() => filterYtd(txForPnl), [txForPnl]);
-    const realized   = useMemo(() => computeRealizedPnl(ytdTx), [ytdTx]);
+    const realized   = useMemo(() => computeRealizedPnl(txForPnl), [txForPnl]);
     const unrealized = useMemo(() => computeUnrealizedPnl(positions), [positions]);
 
     const ytdTotal          = realized.total + unrealized.total;
@@ -183,8 +207,8 @@ export default function DashboardPage() {
         import('lightweight-charts').then(({ createChart, HistogramSeries }) => {
             if (mtmChart.current) return;
             const chart = createChart(mtmChartRef.current, {
-                width:  mtmChartRef.current.clientWidth,
-                height: 180,
+                width:  mtmChartRef.current.clientWidth || 600,
+                height: 150,
                 layout: { background: { type: 'solid', color: 'transparent' }, textColor: 'rgba(255,255,255,0.45)', fontSize: 10 },
                 grid:   { vertLines: { color: 'rgba(255,255,255,0.03)' }, horzLines: { color: 'rgba(255,255,255,0.03)' } },
                 rightPriceScale: { borderColor: 'rgba(255,255,255,0.08)' },
@@ -219,8 +243,8 @@ export default function DashboardPage() {
         import('lightweight-charts').then(({ createChart, AreaSeries }) => {
             if (cumChart.current) return;
             const chart = createChart(cumChartRef.current, {
-                width:  cumChartRef.current.clientWidth,
-                height: 180,
+                width:  cumChartRef.current.clientWidth || 600,
+                height: 150,
                 layout: { background: { type: 'solid', color: 'transparent' }, textColor: 'rgba(255,255,255,0.45)', fontSize: 10 },
                 grid:   { vertLines: { color: 'rgba(255,255,255,0.03)' }, horzLines: { color: 'rgba(255,255,255,0.03)' } },
                 rightPriceScale: { borderColor: 'rgba(255,255,255,0.08)' },
@@ -298,9 +322,28 @@ export default function DashboardPage() {
                                 synced {new Date(lastSyncAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
                             </span>
                         )}
+                        <button
+                            onClick={syncTrades}
+                            disabled={syncing}
+                            style={{
+                                display: 'inline-flex', alignItems: 'center', gap: 4,
+                                padding: '4px 10px', borderRadius: 6, fontSize: 11, fontWeight: 600,
+                                background: 'rgba(99,102,241,0.15)', color: '#818cf8', border: '1px solid rgba(99,102,241,0.2)',
+                                cursor: syncing ? 'not-allowed' : 'pointer', opacity: syncing ? 0.6 : 1,
+                                marginLeft: 8,
+                            }}
+                        >
+                            <RefreshCw size={11} style={{ animation: syncing ? 'spin 1s linear infinite' : 'none' }} />
+                            {syncing ? 'Syncing…' : 'Sync Trades'}
+                        </button>
                     </p>
                 </div>
             </div>
+            {syncError && (
+                <div style={{ color: '#ef4444', fontSize: 12, marginBottom: 8, padding: '6px 12px', background: 'rgba(239,68,68,0.1)', borderRadius: 6 }}>
+                    Sync error: {syncError}
+                </div>
+            )}
 
             {/* ── Row 1: Account cards ─────────────────────────────── */}
             <div className="dashboard-grid" style={{ marginBottom: 'var(--space-lg)' }}>
@@ -334,7 +377,7 @@ export default function DashboardPage() {
                         <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>YTD {new Date().getFullYear()}</span>
                     </div>
                     {dailyData.length > 0
-                        ? <div ref={mtmChartRef} style={{ width: '100%', minHeight: 180 }} />
+                        ? <div ref={mtmChartRef} style={{ width: '100%', minHeight: 150 }} />
                         : <ChartPlaceholder />
                     }
                 </div>
@@ -346,7 +389,7 @@ export default function DashboardPage() {
                         </span>
                     </div>
                     {dailyData.length > 0
-                        ? <div ref={cumChartRef} style={{ width: '100%', minHeight: 180 }} />
+                        ? <div ref={cumChartRef} style={{ width: '100%', minHeight: 150 }} />
                         : <ChartPlaceholder />
                     }
                 </div>
@@ -509,7 +552,7 @@ function SectionHeader({ label, sub }) {
 
 function ChartPlaceholder() {
     return (
-        <div style={{ height: 180, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: 12 }}>
+        <div style={{ height: 150, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: 12 }}>
             Sync trades to see chart data
         </div>
     );

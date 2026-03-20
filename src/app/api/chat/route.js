@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { buildFullContext } from '@/lib/contextBuilder';
 
 const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1/models/gemini-2.0-flash:generateContent';
 
@@ -19,8 +20,8 @@ export async function POST(request) {
       return NextResponse.json({ error: 'Gemini API key not configured' }, { status: 500 });
     }
 
-    // Build the system prompt with trade context
-    const systemPrompt = buildSystemPrompt(tradeContext);
+    // Build the system prompt with rich context
+    const systemPrompt = await buildSystemPrompt(tradeContext);
 
     const response = await fetch(`${GEMINI_URL}?key=${apiKey}`, {
       method: 'POST',
@@ -62,50 +63,37 @@ export async function POST(request) {
   }
 }
 
-function buildSystemPrompt(tradeContext) {
-  let prompt = `You are Plasma, an intelligent trading memory assistant connected to the user's live Schwab brokerage account. You help them understand their portfolio, positions, and recent trades.
+async function buildSystemPrompt(tradeContext) {
+  // If the client passed a rich context (from /api/chat/context), use it directly.
+  // Otherwise fall back to building context server-side from the local store.
+  let context = tradeContext;
 
-Your personality:
-- You are concise, analytical, and data-driven
-- You use financial terminology naturally
-- You format responses with markdown: bold for emphasis, tables for comparisons, bullet points for lists
-- You reference specific data points from the live account context provided
-- When mentioning values, be precise with dollar amounts and percentages
-
-Important rules:
-- Only reference data that is provided in the context below
-- If the context doesn't contain relevant information, say so honestly
-- Never invent or hallucinate data
-- Be specific about symbols, quantities, prices, and values
-`;
-
-  if (tradeContext && typeof tradeContext === 'object') {
-    const { accountInfo, positions, transactions } = tradeContext;
-
-    if (accountInfo) {
-      prompt += `\n\n--- ACCOUNT SUMMARY ---\n`;
-      prompt += `Equity (Liquidation Value): $${accountInfo.equity?.toLocaleString() || 'N/A'}\n`;
-      prompt += `Cash Balance: $${accountInfo.cashBalance?.toLocaleString() || 'N/A'}\n`;
-      prompt += `Long Market Value: $${accountInfo.longMarketValue?.toLocaleString() || 'N/A'}\n`;
-      prompt += `Short Market Value: $${accountInfo.shortMarketValue?.toLocaleString() || 'N/A'}\n`;
-    }
-
-    if (positions && positions.length > 0) {
-      prompt += `\n\n--- CURRENT POSITIONS (${positions.length}) ---\n`;
-      prompt += JSON.stringify(positions, null, 2);
-    }
-
-    if (transactions && transactions.length > 0) {
-      prompt += `\n\n--- RECENT TRANSACTIONS (${transactions.length}) ---\n`;
-      prompt += JSON.stringify(transactions, null, 2);
-    }
-
-    if (!accountInfo && (!positions || positions.length === 0) && (!transactions || transactions.length === 0)) {
-      prompt += `\n\nNo live data was provided. The user may not be connected to Schwab yet.`;
-    }
-  } else {
-    prompt += `\n\nNo account data available. The user may not be connected to their brokerage account.`;
+  if (!context || (!context.schemaDoc && !context.recentTrades)) {
+    // Enrich with live positions/account if provided in old format
+    const positions = tradeContext?.positions || [];
+    const accountInfo = tradeContext?.accountInfo || null;
+    context = await buildFullContext(positions, accountInfo);
   }
+
+  const prompt = `You are a trading assistant with access to the user's Schwab brokerage data.
+You can analyze their trades, positions, and market context.
+
+${context.schemaDoc || ''}
+
+## Today's Date: ${context.today || new Date().toISOString().split('T')[0]}
+## Today's Market Context:
+${JSON.stringify(context.todayMacro, null, 2)}
+
+## Current Portfolio:
+${JSON.stringify(context.portfolio, null, 2)}
+
+## Open Positions (${(context.openPositions || []).length}):
+${JSON.stringify(context.openPositions, null, 2)}
+
+## Recent Trades (${(context.recentTrades || []).length} of ${context.tradeCount || 0} total, ${context.dateRange?.from} to ${context.dateRange?.to}):
+${JSON.stringify(context.recentTrades, null, 2)}
+
+Answer questions about the user's trades and portfolio. Use the metadata (VIX regime, FOMC proximity, etc.) to provide market context for their trades. Be concise and specific.`;
 
   return prompt;
 }

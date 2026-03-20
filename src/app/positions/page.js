@@ -1,13 +1,14 @@
 'use client';
+import React from 'react';
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
-    ChevronDown, ChevronRight, ArrowUpRight, ArrowDownRight,
-    Activity, Search, Loader2, Layers, Plus, X, Edit2, Clock,
+    ChevronDown, ChevronRight,
+    Activity, Search, Loader2, Layers, Plus, X, Edit2,
     Tag, AlertCircle, Sparkles, Check, GripVertical, Zap,
 } from 'lucide-react';
 import {
     parseOptionSymbol, optionDisplayName,
-    detectStrategyType, groupByTime,
+    detectStrategyType,
 } from '@/lib/optionUtils';
 
 // ── constants ──────────────────────────────────────────────────────────────
@@ -110,7 +111,6 @@ export default function PositionsPage() {
     const [tab,         setTab]        = useState('positions');
     const [searchQuery, setSearchQuery]= useState('');
     const [viewMode,    setViewMode]   = useState('grouped');
-    const [groupHistory,setGroupHistory]= useState(false);
     const [expandedKeys,setExpandedKeys]= useState(new Set());
     const autoExpandedRef = useRef(false);
 
@@ -315,34 +315,46 @@ export default function PositionsPage() {
 
     // ── parsed transactions ──────────────────────────────────────────────
     const parsedTransactions = useMemo(() => {
-        const rows = [];
-        transactions.forEach(tx => {
-            const date  = tx.tradeDate || tx.transactionDate || '';
-            const items = (tx.transferItems || []).filter(it => it.amount && it.price);
-            if (!items.length) {
-                rows.push({ idx: rows.length, date, symbol: 'N/A', displaySymbol: 'N/A',
-                    description: tx.description || '', type: tx.type || '', instruction: '',
-                    quantity: 0, price: 0, netAmount: tx.netAmount || 0, fees: tx.totalFees || 0,
-                    isFirst: true, legCount: 0 });
-                return;
-            }
-            items.forEach((item, ii) => {
-                const inst   = item.instrument || {};
-                const sym    = inst.symbol || inst.underlyingSymbol || 'N/A';
+        return transactions.map(tx => {
+            const items = (tx.transferItems || tx.legs || []).filter(it => (it.amount || it.quantity) && it.price);
+            const firstItem = items[0] || {};
+            const inst = firstItem.instrument || {};
+            // For local store trades, items are `legs` with direct fields
+            const isLocalStore = !!tx.legs;
+
+            const legs = items.map(item => {
+                const legInst = isLocalStore ? {} : (item.instrument || {});
+                const sym = isLocalStore ? item.symbol : (legInst.symbol || '');
                 const parsed = parseOptionSymbol(sym);
-                rows.push({
-                    idx: rows.length, date, symbol: sym,
+                return {
+                    symbol: sym,
                     displaySymbol: parsed ? optionDisplayName(parsed) : sym,
-                    description: tx.description || inst.description || '',
-                    type: tx.type || '', instruction: item.instruction || '',
-                    quantity: item.amount || 0, price: item.price || 0,
-                    netAmount: ii === 0 ? (tx.netAmount || 0) : null,
-                    fees:      ii === 0 ? (tx.totalFees  || 0) : null,
-                    isFirst: ii === 0, legCount: items.length,
-                });
+                    instruction: isLocalStore ? item.instruction : (item.instruction || ''),
+                    quantity: isLocalStore ? item.amount : (item.amount || 0),
+                    price: isLocalStore ? item.price : (item.price || 0),
+                    assetType: isLocalStore ? item.assetType : (legInst.assetType || 'EQUITY'),
+                    underlyingSymbol: isLocalStore ? item.underlyingSymbol : (legInst.underlyingSymbol || sym),
+                };
             });
+
+            // Primary symbol for display (prefer the underlying for options)
+            const primarySym = legs[0]?.underlyingSymbol || legs[0]?.symbol || 'N/A';
+            const parsed = parseOptionSymbol(legs[0]?.symbol || '');
+            const date = tx.tradeDate || tx.transactionDate || '';
+
+            return {
+                id: tx.id || tx.activityId || tx.transactionId || String(Math.random()),
+                date,
+                primarySymbol: primarySym,
+                displaySymbol: parsed ? optionDisplayName(parsed) : (legs[0]?.displaySymbol || primarySym),
+                description: tx.description || '',
+                type: tx.type || 'TRADE',
+                netAmount: tx.netAmount || 0,
+                fees: tx.totalFees || 0,
+                legs,
+                legCount: legs.length,
+            };
         });
-        return rows;
     }, [transactions]);
 
     const q = searchQuery.toLowerCase().trim();
@@ -351,9 +363,10 @@ export default function PositionsPage() {
             p.symbol.toLowerCase().includes(q) || p.description.toLowerCase().includes(q)), [parsedPositions, q]);
     const filteredTx          = useMemo(() =>
         !q ? parsedTransactions : parsedTransactions.filter(t =>
-            t.symbol.toLowerCase().includes(q) || t.displaySymbol.toLowerCase().includes(q)), [parsedTransactions, q]);
-    const txGroups            = useMemo(() =>
-        groupHistory ? groupByTime(filteredTx) : null, [filteredTx, groupHistory]);
+            t.primarySymbol.toLowerCase().includes(q) ||
+            t.description.toLowerCase().includes(q) ||
+            t.legs.some(l => l.symbol.toLowerCase().includes(q))
+        ), [parsedTransactions, q]);
 
     // ── helpers ──────────────────────────────────────────────────────────
     function toggleKey(key) {
@@ -853,7 +866,7 @@ export default function PositionsPage() {
                     </button>
                     <button className={tab === 'history' ? 'btn-primary' : 'btn-secondary'} onClick={() => setTab('history')}
                         style={{ padding: '6px 14px', fontSize: 12 }}>
-                        Trade History ({parsedTransactions.length})
+                        Trade History ({filteredTx.length})
                     </button>
                 </div>
 
@@ -877,12 +890,6 @@ export default function PositionsPage() {
                     </>
                 )}
 
-                {tab === 'history' && (
-                    <button className={groupHistory ? 'btn-primary' : 'btn-secondary'} onClick={() => setGroupHistory(v => !v)}
-                        style={{ padding: '5px 10px', fontSize: 11, display: 'flex', alignItems: 'center', gap: 5 }}>
-                        <Clock size={12} /> Group by Time
-                    </button>
-                )}
             </div>
 
             {/* ── POSITIONS TAB ──────────────────────────────────────────── */}
@@ -953,27 +960,89 @@ export default function PositionsPage() {
                         <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
                             {txError ? 'Transaction history unavailable.' : 'No trade history for the last 6 months.'}
                         </div>
-                    ) : groupHistory && txGroups ? (
-                        txGroups.map((group, gi) => {
-                            const label     = new Date(group[0].date).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-                            const isMultiLeg= group.length > 1;
-                            return (
-                                <div key={gi} style={{ borderBottom: gi < txGroups.length - 1 ? '1px solid var(--border-subtle)' : 'none' }}>
-                                    <div style={{ padding: '7px 14px', background: 'var(--bg-tertiary)', display: 'flex', alignItems: 'center', gap: 8 }}>
-                                        <Clock size={11} style={{ color: 'var(--text-muted)' }} />
-                                        <span style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 600 }}>{label}</span>
-                                        {isMultiLeg && (
-                                            <span style={{ fontSize: 10, color: 'var(--accent-primary)', background: 'var(--accent-glow)', padding: '1px 6px', borderRadius: 99 }}>
-                                                {group.length}-leg order
-                                            </span>
-                                        )}
-                                    </div>
-                                    <TxRows rows={group} metaByDate={metaByDate} />
-                                </div>
-                            );
-                        })
                     ) : (
-                        <TxRows rows={filteredTx} showTime metaByDate={metaByDate} />
+                        <table className="data-table">
+                            <thead>
+                                <tr>
+                                    <th>Date</th>
+                                    <th>Symbol</th>
+                                    <th>Description</th>
+                                    <th>Action</th>
+                                    <th style={{ textAlign: 'right' }}>Net Amount</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {filteredTx.map(tx => {
+                                    const expanded = expandedKeys.has(`tx-${tx.id}`);
+                                    const dateStr = tx.date ? new Date(tx.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
+                                    const timeStr = tx.date && tx.date.includes('T') ? new Date(tx.date).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }) : '';
+                                    return (
+                                        <React.Fragment key={tx.id}>
+                                            <tr
+                                                onClick={() => toggleKey(`tx-${tx.id}`)}
+                                                style={{ cursor: 'pointer', background: expanded ? 'rgba(99,102,241,0.06)' : undefined }}
+                                            >
+                                                <td style={{ fontSize: 11, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                                                    <div>{dateStr}</div>
+                                                    {timeStr && <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{timeStr}</div>}
+                                                </td>
+                                                <td>
+                                                    <span style={{ fontWeight: 700, fontSize: 12, color: 'var(--text-primary)' }}>{tx.primarySymbol}</span>
+                                                    {tx.legCount > 1 && (
+                                                        <span style={{ marginLeft: 6, fontSize: 10, padding: '1px 5px', borderRadius: 4, background: 'rgba(99,102,241,0.15)', color: '#818cf8', fontWeight: 700 }}>
+                                                            {tx.legCount}L
+                                                        </span>
+                                                    )}
+                                                </td>
+                                                <td style={{ fontSize: 11, color: 'var(--text-muted)', maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                    {tx.description}
+                                                </td>
+                                                <td style={{ fontSize: 11, textAlign: 'right' }}>
+                                                    {tx.legs[0]?.instruction && (
+                                                        <span style={{
+                                                            padding: '1px 5px', borderRadius: 4, fontSize: 10, fontWeight: 600,
+                                                            background: tx.legs[0].instruction.includes('SELL') ? 'rgba(16,185,129,0.12)' : 'rgba(239,68,68,0.12)',
+                                                            color: tx.legs[0].instruction.includes('SELL') ? '#10b981' : '#ef4444',
+                                                        }}>
+                                                            {tx.legs[0].instruction.replace('_TO_', ' ').replace('_', ' ')}
+                                                        </span>
+                                                    )}
+                                                </td>
+                                                <td style={{ textAlign: 'right', fontWeight: 600, fontSize: 12,
+                                                    color: tx.netAmount > 0 ? 'var(--green)' : tx.netAmount < 0 ? 'var(--red)' : 'var(--text-muted)' }}>
+                                                    {tx.netAmount !== 0 ? (tx.netAmount > 0 ? '+' : '') + '$' + Math.abs(tx.netAmount).toFixed(2) : '—'}
+                                                </td>
+                                                <td style={{ fontSize: 10, textAlign: 'right', color: 'var(--text-muted)' }}>
+                                                    {expanded ? '▲' : '▼'}
+                                                </td>
+                                            </tr>
+                                            {expanded && tx.legs.map((leg, li) => (
+                                                <tr key={li} style={{ background: 'rgba(99,102,241,0.03)' }}>
+                                                    <td />
+                                                    <td colSpan={2} style={{ fontSize: 11, paddingLeft: 24, color: 'var(--text-muted)' }}>
+                                                        <span style={{ color: 'var(--text-primary)', fontWeight: 600 }}>↳ {leg.displaySymbol || leg.symbol}</span>
+                                                        <span style={{ marginLeft: 8, color: 'var(--text-muted)' }}>× {leg.quantity} @ ${leg.price?.toFixed(2)}</span>
+                                                    </td>
+                                                    <td style={{ fontSize: 10, textAlign: 'right' }}>
+                                                        <span style={{
+                                                            padding: '1px 5px', borderRadius: 4, fontSize: 10, fontWeight: 600,
+                                                            background: leg.instruction.includes('SELL') ? 'rgba(16,185,129,0.12)' : 'rgba(239,68,68,0.12)',
+                                                            color: leg.instruction.includes('SELL') ? '#10b981' : '#ef4444',
+                                                        }}>
+                                                            {leg.instruction.replace('_TO_', ' ').replace('_', ' ')}
+                                                        </span>
+                                                    </td>
+                                                    <td colSpan={2} style={{ fontSize: 10, textAlign: 'right', color: 'var(--text-muted)' }}>
+                                                        {leg.assetType}
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </React.Fragment>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
                     )}
                 </div>
             )}
@@ -1092,117 +1161,3 @@ function Section({ label, color, children }) {
     );
 }
 
-const SESSION_COLOR = {
-    premarket:   '#f59e0b',
-    morning:     '#10b981',
-    midday:      '#22d3ee',
-    power_hour:  '#8b5cf6',
-    afterhours:  '#6366f1',
-    overnight:   '#475569',
-    regular:     null, // no badge for regular hours
-};
-
-const SESSION_LABEL = {
-    premarket:  'Pre-Mkt',
-    morning:    'Morning',
-    midday:     'Midday',
-    power_hour: 'Power Hr',
-    afterhours: 'AH',
-    overnight:  'Overnight',
-};
-
-function TxRows({ rows, showTime = false, metaByDate = {} }) {
-    return (
-        <table className="data-table">
-            <thead>
-                <tr>
-                    <th>Date{showTime ? ' & Time' : ''}</th>
-                    <th>Symbol</th>
-                    <th>Action</th>
-                    <th>Qty</th>
-                    <th>Price</th>
-                    <th>Net Amount</th>
-                    <th>Context</th>
-                </tr>
-            </thead>
-            <tbody>
-                {rows.map(t => {
-                    const dateStr = (t.date || '').split('T')[0];
-                    const meta    = metaByDate[dateStr] || null;
-                    const sessionColor = meta?.tradingSession ? SESSION_COLOR[meta.tradingSession] : null;
-                    const sessionLabel = meta?.tradingSession ? SESSION_LABEL[meta.tradingSession] : null;
-
-                    return (
-                        <tr key={t.idx} style={!t.isFirst ? { opacity: 0.75 } : {}}>
-                            <td style={{ color: 'var(--text-muted)', fontSize: 11, whiteSpace: 'nowrap' }}>
-                                {t.isFirst && t.date
-                                    ? new Date(t.date).toLocaleString('en-US', { month: 'short', day: 'numeric', ...(showTime ? { hour: '2-digit', minute: '2-digit' } : {}) })
-                                    : t.isFirst ? '—'
-                                    : <span style={{ fontSize: 10, color: 'var(--border-primary)', paddingLeft: 10 }}>↳ leg</span>
-                                }
-                            </td>
-                            <td style={{ fontWeight: t.isFirst ? 600 : 400, fontSize: 12, color: 'var(--text-primary)' }}>
-                                {t.displaySymbol !== t.symbol ? <span title={t.symbol}>{t.displaySymbol}</span> : t.symbol}
-                                {t.isFirst && t.legCount > 1 && (
-                                    <span style={{ marginLeft: 5, fontSize: 10, color: 'var(--accent-primary)', background: 'var(--accent-glow)', padding: '1px 5px', borderRadius: 99 }}>
-                                        {t.legCount}L
-                                    </span>
-                                )}
-                            </td>
-                            <td style={{ fontSize: 11 }}>{t.instruction || t.type}</td>
-                            <td style={{ fontSize: 12 }}>{t.quantity || '—'}</td>
-                            <td style={{ fontSize: 12 }}>{t.price ? `$${t.price.toFixed(2)}` : '—'}</td>
-                            <td>
-                                {t.netAmount != null ? (
-                                    <span className={t.netAmount >= 0 ? 'stat-positive' : 'stat-negative'}
-                                        style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 12 }}>
-                                        {t.netAmount >= 0 ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
-                                        {t.netAmount >= 0 ? '+' : ''}${t.netAmount.toFixed(2)}
-                                    </span>
-                                ) : ''}
-                            </td>
-                            <td>
-                                {t.isFirst && meta && (
-                                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
-                                        {sessionLabel && sessionColor && (
-                                            <span style={{
-                                                fontSize: 9, fontWeight: 700, padding: '1px 5px', borderRadius: 99,
-                                                background: `${sessionColor}22`, color: sessionColor,
-                                                letterSpacing: '0.04em',
-                                            }}>
-                                                {sessionLabel}
-                                            </span>
-                                        )}
-                                        {meta.hasHighImpactEvent && (meta.majorEvents || []).map(ev => (
-                                            <span key={ev} style={{
-                                                fontSize: 9, fontWeight: 700, padding: '1px 5px', borderRadius: 99,
-                                                background: 'rgba(239,68,68,0.12)', color: '#ef4444',
-                                            }}>
-                                                {ev}
-                                            </span>
-                                        ))}
-                                        {meta.quadWitching && (
-                                            <span style={{ fontSize: 9, fontWeight: 700, padding: '1px 5px', borderRadius: 99, background: 'rgba(245,158,11,0.15)', color: '#f59e0b' }}>
-                                                QW
-                                            </span>
-                                        )}
-                                        {meta.isMonthlyOpex && !meta.quadWitching && (
-                                            <span style={{ fontSize: 9, fontWeight: 600, padding: '1px 5px', borderRadius: 99, background: 'rgba(99,102,241,0.12)', color: '#818cf8' }}>
-                                                OpEx
-                                            </span>
-                                        )}
-                                        {meta.daysToMonthlyOpex === 0 && !meta.isMonthlyOpex && (
-                                            <span style={{ fontSize: 9, fontWeight: 600, padding: '1px 5px', borderRadius: 99, background: 'rgba(99,102,241,0.12)', color: '#818cf8' }}>
-                                                OpEx
-                                            </span>
-                                        )}
-                                    </div>
-                                )}
-                            </td>
-                        </tr>
-                    );
-                })}
-            </tbody>
-        </table>
-    );
-}
