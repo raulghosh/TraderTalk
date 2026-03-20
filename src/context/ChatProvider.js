@@ -166,7 +166,7 @@ export function ChatProvider({ children }) {
             responseText = data.response;
         } catch (err) {
             console.warn('[Chat] Gemini unavailable, using fallback:', err.message);
-            responseText = generateFallbackResponse(text, liveContext || richContext);
+            responseText = generateFallbackResponse(text, liveContext, richContext);
         }
 
         const assistantMsg = {
@@ -190,44 +190,68 @@ export function ChatProvider({ children }) {
     );
 }
 
-function generateFallbackResponse(query, context) {
-    if (!context) {
+function generateFallbackResponse(query, live, rich) {
+    // Merge both context sources — rich has local store trades, live has Schwab API data
+    const ctx = live || rich || {};
+    const positions = ctx.positions || rich?.openPositions || [];
+    const accountInfo = ctx.accountInfo || (rich?.portfolio ? {
+        equity: rich.portfolio.equity, cashBalance: rich.portfolio.cash,
+        longMarketValue: rich.portfolio.longValue, shortMarketValue: rich.portfolio.shortValue,
+    } : null);
+    // Prefer rich context recentTrades (from local store with metadata) over live transactions
+    const trades = rich?.recentTrades || ctx.transactions || [];
+
+    if (!accountInfo && positions.length === 0 && trades.length === 0) {
         return "I'm not connected to live data right now. Please connect to Schwab in Settings → Integrations.";
     }
 
     const q = query.toLowerCase();
-    let response = '';
 
     if (q.includes('position') || q.includes('holding')) {
-        if (context.positions?.length > 0) {
-            response = `You have **${context.positions.length}** open positions:\n\n`;
-            context.positions.forEach(p => {
-                response += `• **${p.symbol}** — ${p.quantity} shares, Mkt Value: $${p.marketValue.toLocaleString()}, Day P&L: $${p.dayPnl.toFixed(2)}\n`;
+        if (positions.length > 0) {
+            let r = `You have **${positions.length}** open positions:\n\n`;
+            positions.forEach(p => {
+                const sym = p.symbol || 'N/A';
+                const qty = p.quantity ?? p.qty ?? 0;
+                const mv  = p.marketValue || 0;
+                const pnl = p.dayPnl || 0;
+                r += `• **${sym}** — ${qty} units, Mkt Value: $${mv.toLocaleString()}, Day P&L: $${pnl.toFixed(2)}\n`;
             });
-        } else {
-            response = 'You have no open positions right now.';
+            return r;
         }
-    } else if (q.includes('equity') || q.includes('portfolio') || q.includes('value') || q.includes('balance')) {
-        const ai = context.accountInfo;
-        if (ai) {
-            response = `📊 **Account Summary:**\n• Equity: $${ai.equity.toLocaleString()}\n• Cash: $${ai.cashBalance.toLocaleString()}\n• Long Value: $${ai.longMarketValue.toLocaleString()}\n• Short Value: $${Math.abs(ai.shortMarketValue).toLocaleString()}`;
-        }
-    } else if (q.includes('trade') || q.includes('recent') || q.includes('transaction')) {
-        if (context.transactions?.length > 0) {
-            response = `Here are your recent trades:\n\n`;
-            context.transactions.slice(0, 5).forEach(t => {
-                const d = t.date ? new Date(t.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
-                response += `• ${d} — **${t.symbol}** ${t.instruction} ${t.quantity} @ $${t.price.toFixed(2)} (Net: $${t.netAmount.toFixed(2)})\n`;
-            });
-        } else {
-            response = 'No recent trades found.';
-        }
-    } else {
-        const ai = context.accountInfo;
-        response = `Here's a quick summary:\n• Equity: $${ai?.equity?.toLocaleString() || 'N/A'}\n• Positions: ${context.positions?.length || 0}\n• Recent trades: ${context.transactions?.length || 0}\n\nAsk me about specific positions, trades, or your portfolio!`;
+        return 'You have no open positions right now.';
     }
 
-    return response;
+    if (q.includes('equity') || q.includes('portfolio') || q.includes('value') || q.includes('balance')) {
+        if (accountInfo) {
+            return `📊 **Account Summary:**\n• Equity: $${accountInfo.equity?.toLocaleString() || 'N/A'}\n• Cash: $${accountInfo.cashBalance?.toLocaleString() || 'N/A'}\n• Long Value: $${accountInfo.longMarketValue?.toLocaleString() || '0'}\n• Short Value: $${Math.abs(accountInfo.shortMarketValue || 0).toLocaleString()}`;
+        }
+    }
+
+    if (q.includes('trade') || q.includes('recent') || q.includes('transaction') || q.includes('best') || q.includes('worst') || q.includes('market') || q.includes('nvda') || q.includes('aapl') || q.includes('spx') || q.includes('spy') || q.includes('vix') || q.includes('fed') || q.includes('rate') || q.includes('bought') || q.includes('sold')) {
+        if (trades.length > 0) {
+            let r = `Here are your recent trades:\n\n`;
+            trades.slice(0, 8).forEach(t => {
+                const date = t.date ? new Date(t.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
+                // Rich context has legs[]; live context has symbol/instruction
+                if (t.legs?.length > 0) {
+                    const firstLeg = t.legs[0];
+                    const legStr = t.legs.length > 1 ? ` (${t.legs.length} legs)` : '';
+                    const sym = firstLeg.symbol || firstLeg.underlyingSymbol || '??';
+                    const metaStr = t.meta ? ` [VIX: ${t.meta.vix ?? '?'}, ${t.meta.vixRegime || ''}${t.meta.isFomcDay ? ', FOMC DAY' : ''}]` : '';
+                    r += `• ${date} — **${sym}** ${firstLeg.instruction} ${firstLeg.qty} @ $${firstLeg.price?.toFixed(2)}${legStr} · Net: $${(t.netAmount || 0).toFixed(2)}${metaStr}\n`;
+                } else {
+                    r += `• ${date} — **${t.symbol || '??'}** ${t.instruction || ''} ${t.quantity || ''} @ $${(t.price || 0).toFixed(2)} · Net: $${(t.netAmount || 0).toFixed(2)}\n`;
+                }
+            });
+            if (trades.length > 8) r += `\n_...and ${trades.length - 8} more trades_`;
+            return r;
+        }
+        return 'No recent trades found. Try clicking **Sync Trades** on the Overview page first.';
+    }
+
+    // Default summary
+    return `Here's a quick summary:\n• Equity: $${accountInfo?.equity?.toLocaleString() || 'N/A'}\n• Positions: ${positions.length}\n• Recent trades: ${trades.length}\n\nAsk me about specific positions, trades, or your portfolio!`;
 }
 
 export function useChat() {

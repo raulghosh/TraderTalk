@@ -101,10 +101,32 @@ export default function DashboardPage() {
 
                 // Fetch local store trades (longer history, used for charts + P&L)
                 const tradesRes = await fetch('/api/trades');
+                let localTradesEmpty = true;
                 if (tradesRes.ok) {
                     const td = await tradesRes.json();
                     setTransactions(td.trades || []);
                     setLastSyncAt(td.lastSyncAt);
+                    localTradesEmpty = !(td.trades?.length > 0);
+                }
+
+                // Auto-sync on first visit if local store is empty
+                if (localTradesEmpty) {
+                    try {
+                        setSyncing(true);
+                        const syncRes = await fetch('/api/trades/sync', { method: 'POST' });
+                        if (syncRes.ok) {
+                            const refetchRes = await fetch('/api/trades');
+                            if (refetchRes.ok) {
+                                const td2 = await refetchRes.json();
+                                setTransactions(td2.trades || []);
+                                setLastSyncAt(td2.lastSyncAt);
+                            }
+                        }
+                    } catch (e) {
+                        console.warn('[Dashboard] Auto-sync failed:', e.message);
+                    } finally {
+                        setSyncing(false);
+                    }
                 }
 
                 // Also fetch recent live trades for the table
@@ -403,7 +425,7 @@ export default function DashboardPage() {
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 'var(--space-md)', marginBottom: 'var(--space-md)' }}>
                 <PnlCard icon={<Target size={13} />}   title="YTD Total P&L"      value={ytdTotal}         sub="Realized + Unrealized"           accent="#6366f1" />
-                <PnlCard icon={<Lock size={13} />}     title="Crystallized P&L"   value={realized.total}   sub="FIFO-matched closed trades"       accent="#f59e0b" />
+                <PnlCard icon={<Lock size={13} />}     title="Realized P&L"   value={realized.total}   sub="FIFO matched · closed trades"       accent="#f59e0b" />
                 <PnlCard icon={<Unlock size={13} />}   title="Running P&L"        value={unrealized.total} sub="Open positions (unrealized)"      accent="#06b6d4" />
             </div>
 
