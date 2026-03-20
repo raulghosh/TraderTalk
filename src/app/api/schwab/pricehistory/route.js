@@ -23,7 +23,9 @@ export async function GET(request) {
         if (searchParams.get('frequencyType')) params.set('frequencyType', searchParams.get('frequencyType'));
         if (searchParams.get('frequency')) params.set('frequency', searchParams.get('frequency'));
 
-        const data = await schwabFetch(`/marketdata/v1/${encodeURIComponent(symbol)}/pricehistory?${params}`);
+        // schwabFetch routes /marketdata/* to https://api.schwabapi.com/marketdata/v1/*
+        // so we must NOT include the extra /v1/ here — it would create a double /v1/v1/
+        const data = await schwabFetch(`/marketdata/${encodeURIComponent(symbol)}/pricehistory?${params}`);
         return NextResponse.json(data);
     } catch (err) {
         console.error('[PriceHistory]', err.message);

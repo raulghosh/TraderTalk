@@ -9,7 +9,7 @@ export async function GET() {
         if (items.length > 0) {
             try {
                 const symbols = items.map(i => i.symbol).join(',');
-                const quotes = await schwabFetch(`/marketdata/v1/quotes?symbols=${encodeURIComponent(symbols)}`);
+                const quotes = await schwabFetch(`/marketdata/quotes?symbols=${encodeURIComponent(symbols)}`);
                 return NextResponse.json({ items: items.map(item => ({
                     ...item,
                     quote: quotes?.[item.symbol]?.quote || null,

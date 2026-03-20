@@ -21,8 +21,9 @@ function ChartsInner() {
     const chartInstance = useRef(null);
     const seriesRefs = useRef({});
 
-    const [symbol, setSymbol] = useState(searchParams.get('symbol') || 'SPX');
-    const [symbolInput, setSymbolInput] = useState(searchParams.get('symbol') || 'SPX');
+    // Schwab uses $SPX for SPX index, $NDX for Nasdaq, /ES for futures
+    const [symbol, setSymbol] = useState(searchParams.get('symbol') || '$SPX');
+    const [symbolInput, setSymbolInput] = useState(searchParams.get('symbol') || '$SPX');
     const [timeframe, setTimeframe] = useState(() => {
         const ft = searchParams.get('frequencyType') || 'minute';
         const f = Number(searchParams.get('frequency') || 60);
