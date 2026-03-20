@@ -140,11 +140,11 @@ export function ChatProvider({ children }) {
 
             const data = await res.json();
             responseText = data.response;
-            if (data.action?.added || data.action?.removed) {
-                window.dispatchEvent(new CustomEvent('watchlist-updated'));
-            }
             if (data.action?.type === 'chart' && data.action?.url) {
                 window.open(data.action.url, '_blank');
+            }
+            if (data.action?.type === 'watchlist' || data.action?.added || data.action?.removed) {
+                window.dispatchEvent(new CustomEvent('watchlist-updated'));
             }
         } catch (err) {
             console.warn('[Chat] Gemini unavailable, using fallback:', err.message);

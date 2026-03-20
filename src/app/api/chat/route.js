@@ -1,11 +1,13 @@
 import { NextResponse } from 'next/server';
 import { buildFullContext } from '@/lib/contextBuilder';
+import { TOOL_DEFINITIONS, executeTool } from '@/lib/agents';
 
 const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
 
 /**
  * POST /api/chat
  * Receives { message, tradeContext } and returns a Gemini-generated response.
+ * Uses Gemini function calling for tool execution (charts, Greeks, options chain, watchlist).
  */
 export async function POST(request) {
   try {
@@ -23,65 +25,76 @@ export async function POST(request) {
     // Build the system prompt with rich context
     const systemPrompt = await buildSystemPrompt(tradeContext);
 
-    const response = await fetch(`${GEMINI_URL}?key=${apiKey}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        system_instruction: {
-          parts: [{ text: systemPrompt }],
-        },
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: message }],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.7,
-          maxOutputTokens: 2048,
-          topP: 0.9,
-        },
-      }),
-    });
+    // Build Gemini request with function calling
+    const contents = [{ role: 'user', parts: [{ text: message }] }];
 
-    if (!response.ok) {
-      const errText = await response.text();
-      console.error('[Gemini API] Error:', response.status, errText);
-      return NextResponse.json(
-        { error: `Gemini API error: ${response.status}` },
-        { status: 502 }
-      );
-    }
+    const geminiTools = [{
+      functionDeclarations: TOOL_DEFINITIONS.map(t => ({
+        name: t.name,
+        description: t.description,
+        parameters: t.parameters,
+      })),
+    }];
 
-    const data = await response.json();
-    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || 'No response generated.';
-
-    // Parse and execute any action in the response
-    const actionMatch = text.match(/<action>([\s\S]*?)<\/action>/);
     let actionResult = null;
-    if (actionMatch) {
-        try {
-            const action = JSON.parse(actionMatch[1].trim());
-            if (action.type === 'watchlist_add' && action.symbol) {
-                const { addToWatchlist } = await import('@/lib/watchlistStore');
-                actionResult = addToWatchlist(action.symbol);
-            } else if (action.type === 'watchlist_remove' && action.symbol) {
-                const { removeFromWatchlist } = await import('@/lib/watchlistStore');
-                actionResult = removeFromWatchlist(action.symbol);
-            } else if (action.type === 'chart' && action.symbol) {
-                const params = new URLSearchParams({ symbol: action.symbol });
-                if (action.periodType) params.set('periodType', action.periodType);
-                if (action.period != null) params.set('period', action.period);
-                if (action.frequencyType) params.set('frequencyType', action.frequencyType);
-                if (action.frequency != null) params.set('frequency', action.frequency);
-                if (action.indicators?.length) params.set('indicators', action.indicators.join(','));
-                actionResult = { type: 'chart', url: `/charts?${params}` };
-            }
-        } catch {}
+    let finalText = '';
+    let attempts = 0;
+
+    // Function calling loop (max 3 round-trips)
+    while (attempts < 3) {
+      attempts++;
+
+      const res = await fetch(`${GEMINI_URL}?key=${apiKey}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          system_instruction: { parts: [{ text: systemPrompt }] },
+          contents,
+          tools: geminiTools,
+          generationConfig: { temperature: 0.7, maxOutputTokens: 4096, topP: 0.9 },
+        }),
+      });
+
+      if (!res.ok) {
+        const errText = await res.text();
+        console.error('[Gemini]', res.status, errText);
+        return NextResponse.json({ error: `Gemini API error: ${res.status}` }, { status: 502 });
+      }
+
+      const data = await res.json();
+      const candidate = data?.candidates?.[0];
+      const parts = candidate?.content?.parts || [];
+
+      // Check for function calls
+      const fnCall = parts.find(p => p.functionCall);
+      if (fnCall) {
+        const { name, args } = fnCall.functionCall;
+        console.log(`[Agent] Tool call: ${name}(${JSON.stringify(args)})`);
+
+        const toolResult = await executeTool(name, args, tradeContext);
+
+        // Handle chart/watchlist actions (client-side effects)
+        if (name === 'show_chart') {
+          actionResult = toolResult;
+        } else if (name === 'manage_watchlist') {
+          if (toolResult.added || toolResult.removed) {
+            actionResult = { type: 'watchlist', ...toolResult };
+          }
+        }
+
+        // Add the function call and response to the conversation
+        contents.push({ role: 'model', parts: [{ functionCall: { name, args } }] });
+        contents.push({ role: 'function', parts: [{ functionResponse: { name, response: { content: toolResult } } }] });
+
+        continue; // Loop back to get Gemini's final text
+      }
+
+      // Text response (no more tool calls)
+      finalText = parts.find(p => p.text)?.text || 'No response generated.';
+      break;
     }
-    // Strip the action block from the visible response
-    const cleanText = text.replace(/<action>[\s\S]*?<\/action>/g, '').trim();
-    return NextResponse.json({ response: cleanText, action: actionResult });
+
+    return NextResponse.json({ response: finalText, action: actionResult });
   } catch (err) {
     console.error('[Chat API] Error:', err);
     return NextResponse.json({ error: err.message }, { status: 500 });
@@ -106,7 +119,7 @@ async function buildSystemPrompt(tradeContext) {
   const riskSection = optPositions.length > 0 ? `
 ## Options Risk (Greeks)
 Each option position includes: delta, gamma, theta ($/contract/day), vega, IV.
-thetaDollarsPerDay = theta × |qty| × 100 (sign: positive = you receive decay, negative = you pay decay)
+thetaDollarsPerDay = theta x |qty| x 100 (sign: positive = you receive decay, negative = you pay decay)
 
 ### Portfolio-level Greeks:
 ${pg ? `- Total Theta: $${pg.totalThetaPerDay?.toFixed(2)}/day (${pg.totalThetaPerDay >= 0 ? 'collecting decay' : 'paying decay'})
@@ -118,10 +131,10 @@ ${pg ? `- Total Theta: $${pg.totalThetaPerDay?.toFixed(2)}/day (${pg.totalThetaP
 ### Per-position Greeks:
 ${optPositions.map(p => {
   const greekStr = [
-    p.delta  != null ? `Δ=${p.delta.toFixed(3)}`  : null,
-    p.gamma  != null ? `Γ=${p.gamma.toFixed(4)}`  : null,
-    p.theta  != null ? `Θ=$${(p.theta * Math.abs(p.qty) * 100).toFixed(2)}/d` : null,
-    p.vega   != null ? `ν=${p.vega.toFixed(3)}`   : null,
+    p.delta  != null ? `\u0394=${p.delta.toFixed(3)}`  : null,
+    p.gamma  != null ? `\u0393=${p.gamma.toFixed(4)}`  : null,
+    p.theta  != null ? `\u0398=$${(p.theta * Math.abs(p.qty) * 100).toFixed(2)}/d` : null,
+    p.vega   != null ? `\u03BD=${p.vega.toFixed(3)}`   : null,
     p.iv     != null ? `IV=${(p.iv * 100).toFixed(1)}%` : null,
   ].filter(Boolean).join(', ');
   return `- ${p.isShort ? 'SHORT' : 'LONG'} ${Math.abs(p.qty)}x ${p.symbol} (${p.underlying}) — ${greekStr || 'Greeks pending'} — MV: $${p.marketValue?.toFixed(2)}`;
@@ -146,6 +159,17 @@ ${riskSection}
 ## Recent Trades (${(context.recentTrades || []).length} of ${context.tradeCount || 0} total, ${context.dateRange?.from} to ${context.dateRange?.to}):
 ${JSON.stringify(context.recentTrades, null, 2)}
 
+## Available Tools
+You have access to these tools that you can call:
+- calculate_greeks: Compute aggregated Greeks for the portfolio or custom legs
+- show_chart: Open a price chart with technical indicators
+- analyze_options_chain: Analyze options chain (vol surface, skew, max pain, put/call ratio)
+- manage_watchlist: Add/remove symbols from the watchlist
+
+Use these tools whenever the user's request would benefit from live data or computation.
+When asked about risk/Greeks, ALWAYS use calculate_greeks with scope="portfolio" to get live data.
+When asked about options chain, skew, vol surface, or max pain, use analyze_options_chain.
+
 When asked about risk, Greeks, or exposure:
 - Summarize portfolio-level theta, delta, gamma, vega
 - Explain what each means in plain English (e.g. "You collect $X per day in theta decay")
@@ -153,37 +177,15 @@ When asked about risk, Greeks, or exposure:
 - Relate risk to current market context (VIX regime, days to OpEx, FOMC proximity)
 Be concise, specific, and use actual numbers from the data above.
 
-## Actions
-When the user asks to add or remove a symbol from their watchlist, respond with BOTH a natural language message AND an action JSON block at the end:
-
-<action>
-{"type": "watchlist_add", "symbol": "AAPL"}
-</action>
-
-or
-
-<action>
-{"type": "watchlist_remove", "symbol": "AAPL"}
-</action>
-
-Always confirm what you did in natural language first, then add the action block.
-
-When the user asks to see a chart (e.g. "show me the hourly chart of SPX", "chart AAPL with 50 SMA"), respond naturally AND include an action block:
-
-<action>
-{"type": "chart", "symbol": "SPX", "periodType": "day", "period": 5, "frequencyType": "minute", "frequency": 60, "indicators": ["SMA50", "BB20"]}
-</action>
-
-Translate user requests:
-- "hourly" → frequencyType: minute, frequency: 60
-- "30 min" → frequencyType: minute, frequency: 30
-- "daily" → frequencyType: daily, frequency: 1
-- "1 week" → periodType: day, period: 5
-- "1 month" → periodType: month, period: 1
-- "moving average" / "MA" / "SMA" → SMA with the stated period or SMA20 default
-- "EMA" → EMA with stated period or EMA21 default
-- "bollinger" / "bands" / "BB" → BB20`;
+Translate user chart requests:
+- "hourly" -> frequencyType: minute, frequency: 60
+- "30 min" -> frequencyType: minute, frequency: 30
+- "daily" -> frequencyType: daily, frequency: 1
+- "1 week" -> periodType: day, period: 5
+- "1 month" -> periodType: month, period: 1
+- "moving average" / "MA" / "SMA" -> SMA with the stated period or SMA20 default
+- "EMA" -> EMA with stated period or EMA21 default
+- "bollinger" / "bands" / "BB" -> BB20`;
 
   return prompt;
 }
-
