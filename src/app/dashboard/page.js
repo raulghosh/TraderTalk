@@ -826,11 +826,11 @@ function Speedometer({ score, label, color, title, subtitle, id = 'fg' }) {
     const ticks = [0, 36, 72, 108, 144, 180];
 
     return (
-        <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ flex: 1, minWidth: 0, maxWidth: 180 }}>
             {/* Title */}
-            <div style={{ textAlign: 'center', marginBottom: 2 }}>
-                <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-primary)', letterSpacing: 0.2 }}>{title}</div>
-                {subtitle && <div style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 1 }}>{subtitle}</div>}
+            <div style={{ textAlign: 'center', marginBottom: 0 }}>
+                <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--text-primary)', letterSpacing: 0.2 }}>{title}</div>
+                {subtitle && <div style={{ fontSize: 8, color: 'var(--text-muted)', marginTop: 0 }}>{subtitle}</div>}
             </div>
 
             <svg viewBox="0 0 200 118" style={{ width: '100%', display: 'block' }}>
@@ -944,7 +944,7 @@ function FearGreedSection({ cnn }) {
                 </span>
                 <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>live · 0 = Fear · 100 = Greed</span>
             </div>
-            <div style={{ padding: '8px 24px 12px', display: 'flex', gap: 24 }}>
+            <div style={{ padding: '6px 16px 10px', display: 'flex', gap: 16, justifyContent: 'center' }}>
                 <Speedometer
                     id="cnn"
                     score={cnn?.score ?? null}
