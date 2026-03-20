@@ -804,7 +804,7 @@ function FearGreedGauge({ fg }) {
                     <Gauge size={13} /> Fear &amp; Greed Index
                 </span>
                 <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                    Composite &middot; {fg.availableComponents}/4 components
+                    {fg.source === 'CNN' ? 'CNN' : 'Composite'} &middot; live
                 </span>
             </div>
             <div style={{ padding: '12px 16px' }}>
@@ -831,21 +831,24 @@ function FearGreedGauge({ fg }) {
                 {/* Component pills */}
                 {fg.components?.length > 0 && (
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        {fg.components.map(c => (
-                            <div key={c.name} style={{
-                                display: 'flex', flexDirection: 'column', alignItems: 'center',
-                                padding: '6px 10px', borderRadius: 8, minWidth: 80, textAlign: 'center',
-                                background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.06)',
-                            }}>
-                                <span style={{ fontSize: 16, fontWeight: 700, color: fearGreedColor(c.score) }}>{c.score}</span>
-                                <span style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>{c.name}</span>
-                                {c.value !== null && c.value !== undefined && (
-                                    <span style={{ fontSize: 9, color: 'rgba(255,255,255,0.3)' }}>
-                                        {typeof c.value === 'number' ? c.value.toFixed(2) : c.value}
+                        {fg.components.map(c => {
+                            const diff = fg.score - c.score;
+                            const arrow = diff > 0 ? '▲' : diff < 0 ? '▼' : '—';
+                            const arrowColor = diff > 0 ? '#10b981' : diff < 0 ? '#ef4444' : 'var(--text-muted)';
+                            return (
+                                <div key={c.name} style={{
+                                    display: 'flex', flexDirection: 'column', alignItems: 'center',
+                                    padding: '6px 10px', borderRadius: 8, minWidth: 80, textAlign: 'center',
+                                    background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.06)',
+                                }}>
+                                    <span style={{ fontSize: 16, fontWeight: 700, color: fearGreedColor(c.score) }}>{c.score}</span>
+                                    <span style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>{c.name}</span>
+                                    <span style={{ fontSize: 9, color: arrowColor, marginTop: 1 }}>
+                                        {arrow} {Math.abs(diff)}
                                     </span>
-                                )}
-                            </div>
-                        ))}
+                                </div>
+                            );
+                        })}
                     </div>
                 )}
             </div>
