@@ -66,7 +66,7 @@ export const TOOL_DEFINITIONS = [
         parameters: {
             type: 'object',
             properties: {
-                symbol: { type: 'string', description: 'Underlying symbol, e.g. AAPL, SPY' },
+                symbol: { type: 'string', description: 'Underlying symbol. For equities/ETFs: AAPL, SPY, QQQ, IWM. For indices use $ prefix: $SPX, $NDX, $RUT, $VIX. IMPORTANT: SPX → $SPX, NDX → $NDX, RUT → $RUT.' },
                 analysis: {
                     type: 'string',
                     enum: ['vol_surface', 'skew', 'max_pain', 'put_call_ratio', 'summary'],
@@ -218,8 +218,17 @@ function showChart(params) {
 
 // ── analyze_options_chain ──────────────────────────────────────────────
 
+// Normalize index symbols — Schwab chains API requires $ prefix for indices
+const INDEX_MAP = {
+    SPX: '$SPX', NDX: '$NDX', RUT: '$RUT', VIX: '$VIX',
+    DJI: '$DJI', COMPX: '$COMPX', OEX: '$OEX',
+};
+
 async function analyzeChain(params) {
-    const { symbol, analysis, strikeCount = 20 } = params;
+    const { analysis, strikeCount = 20 } = params;
+    // Normalize: "SPX" → "$SPX", already-correct "$SPX" stays as-is
+    const rawSym = (params.symbol || '').toUpperCase().trim();
+    const symbol = INDEX_MAP[rawSym] || params.symbol;
 
     try {
         const chainData = await schwabFetch(
@@ -227,7 +236,7 @@ async function analyzeChain(params) {
         );
 
         if (!chainData || chainData.status === 'FAILED') {
-            return { error: `No options chain data for ${symbol}` };
+            return { error: `No options chain data for ${symbol}. The market may be closed or the symbol may be invalid.` };
         }
 
         const underlyingPrice = chainData.underlyingPrice || chainData.underlying?.last || 0;

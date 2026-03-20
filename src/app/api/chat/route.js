@@ -170,6 +170,10 @@ Use these tools whenever the user's request would benefit from live data or comp
 When asked about risk/Greeks, ALWAYS use calculate_greeks with scope="portfolio" to get live data.
 When asked about options chain, skew, vol surface, or max pain, use analyze_options_chain.
 
+IMPORTANT — Symbol formats for analyze_options_chain:
+- Equities/ETFs: AAPL, SPY, QQQ, IWM, TSLA (no prefix)
+- Indices MUST use $ prefix: $SPX (not SPX), $NDX (not NDX), $RUT (not RUT), $VIX (not VIX)
+
 When asked about risk, Greeks, or exposure:
 - Summarize portfolio-level theta, delta, gamma, vega
 - Explain what each means in plain English (e.g. "You collect $X per day in theta decay")
