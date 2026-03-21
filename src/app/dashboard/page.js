@@ -299,7 +299,7 @@ export default function DashboardPage() {
         if (!mtmChartRef.current || dailyData.length === 0) return;
         let cleanup = () => {};
         import('lightweight-charts').then(({ createChart, HistogramSeries }) => {
-            if (mtmChart.current) return;
+            if (mtmChart.current || !mtmChartRef.current) return;
             const chart = createChart(mtmChartRef.current, {
                 width:  mtmChartRef.current.clientWidth || 600,
                 height: 150,
@@ -335,7 +335,7 @@ export default function DashboardPage() {
         if (!cumChartRef.current || dailyData.length === 0) return;
         let cleanup = () => {};
         import('lightweight-charts').then(({ createChart, AreaSeries }) => {
-            if (cumChart.current) return;
+            if (cumChart.current || !cumChartRef.current) return;
             const chart = createChart(cumChartRef.current, {
                 width:  cumChartRef.current.clientWidth || 600,
                 height: 150,

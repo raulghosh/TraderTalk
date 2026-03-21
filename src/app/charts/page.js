@@ -74,7 +74,7 @@ function ChartsInner() {
         let chart = null;
 
         import('lightweight-charts').then(({ createChart, CandlestickSeries, LineSeries }) => {
-            if (aborted) return; // component unmounted before import resolved
+            if (aborted || !chartRef.current) return; // component unmounted before import resolved
 
             // Remove old chart
             if (chartInstance.current) {
