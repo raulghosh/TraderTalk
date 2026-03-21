@@ -9,6 +9,7 @@
 
 import { schwabFetch } from './schwabServer.js';
 import { addToWatchlist, removeFromWatchlist, getWatchlist } from './watchlistStore.js';
+import { createAlert } from './alertStore.js';
 
 // ── Tool definitions (sent to Gemini as function declarations) ─────────
 
@@ -78,6 +79,41 @@ export const TOOL_DEFINITIONS = [
         },
     },
     {
+        name: 'build_trade',
+        description: 'Build an options trade structure. Given a strategy type, underlying symbol, and target DTE, finds the closest expiration, selects strikes based on delta targets, and returns the complete trade with legs, Greeks, max profit/loss, and breakevens. Use this when the user asks to construct, build, or set up a trade like an iron condor, spread, strangle, or single leg.',
+        parameters: {
+            type: 'object',
+            properties: {
+                symbol: { type: 'string', description: 'Underlying symbol. For indices: SPX, NDX, RUT ($ prefix added automatically).' },
+                strategy: {
+                    type: 'string',
+                    enum: ['iron_condor', 'call_spread', 'put_spread', 'strangle', 'straddle', 'butterfly', 'single_call', 'single_put'],
+                    description: 'Type of options strategy to build',
+                },
+                targetDTE: { type: 'number', description: 'Target days to expiration. Default 45.' },
+                shortDelta: { type: 'number', description: 'Target delta for short strikes (e.g., 0.16 for 16-delta). Default 0.16.' },
+                quantity: { type: 'number', description: 'Number of contracts. Default 1.' },
+                wingWidth: { type: 'number', description: 'Points between short and long strikes for spreads/condors. If omitted, uses next available strike.' },
+            },
+            required: ['symbol', 'strategy'],
+        },
+    },
+    {
+        name: 'run_backtest',
+        description: 'Run a backtest for a trading strategy. Currently in Phase 1 — acknowledges the strategy and returns a structured outline. Full execution with Python backend coming in Phase 2.',
+        parameters: {
+            type: 'object',
+            properties: {
+                strategy: { type: 'string', description: 'Natural language description of the trading strategy to backtest' },
+                symbol: { type: 'string', description: 'Primary symbol to backtest on' },
+                startDate: { type: 'string', description: 'Backtest start date (YYYY-MM-DD). Default 1 year ago.' },
+                endDate: { type: 'string', description: 'Backtest end date (YYYY-MM-DD). Default today.' },
+                capitalAllocation: { type: 'number', description: 'Starting capital in dollars. Default $100,000.' },
+            },
+            required: ['strategy', 'symbol'],
+        },
+    },
+    {
         name: 'manage_watchlist',
         description: 'Add or remove a symbol from the watchlist, or list current watchlist items.',
         parameters: {
@@ -88,6 +124,38 @@ export const TOOL_DEFINITIONS = [
                 note: { type: 'string', description: 'Optional note when adding' },
             },
             required: ['action'],
+        },
+    },
+    {
+        name: 'create_alert',
+        description: 'Create a price alert for a symbol. Use this when the user says things like "alert me when AAPL hits 200", "notify me if SPY drops below 480", or "set an alert for TSLA above 300". Always use this tool for alert requests — do not just describe an alert, actually create it.',
+        parameters: {
+            type: 'object',
+            properties: {
+                symbol: {
+                    type: 'string',
+                    description: 'Ticker symbol (e.g. AAPL, SPY, $SPX). Do not include $ for ETFs/equities.',
+                },
+                condition: {
+                    type: 'string',
+                    enum: ['above', 'below'],
+                    description: '"above" = trigger when price reaches or exceeds target; "below" = trigger when price falls to or below target',
+                },
+                targetPrice: {
+                    type: 'number',
+                    description: 'The price level that triggers the alert',
+                },
+                message: {
+                    type: 'string',
+                    description: 'Optional human-readable note about why this alert was set',
+                },
+                channels: {
+                    type: 'array',
+                    items: { type: 'string', enum: ['popup', 'email', 'sms'] },
+                    description: 'Notification channels. Default: ["popup"]',
+                },
+            },
+            required: ['symbol', 'condition', 'targetPrice'],
         },
     },
 ];
@@ -102,8 +170,14 @@ export async function executeTool(name, params, context = {}) {
             return showChart(params);
         case 'analyze_options_chain':
             return await analyzeChain(params);
+        case 'build_trade':
+            return await buildTrade(params);
+        case 'run_backtest':
+            return runBacktest(params);
         case 'manage_watchlist':
             return manageWatchlist(params);
+        case 'create_alert':
+            return createAlertTool(params);
         default:
             return { error: `Unknown tool: ${name}` };
     }
@@ -442,6 +516,309 @@ function buildChainSummary(callMap, putMap, spotPrice, symbol) {
         skew: sk.summary,
         expirationCount: Object.keys(callMap).length,
     };
+}
+
+// ── build_trade ──────────────────────────────────────────────────────
+
+async function buildTrade(params) {
+    const {
+        strategy,
+        targetDTE = 45,
+        shortDelta = 0.16,
+        quantity = 1,
+        wingWidth,
+    } = params;
+
+    // Normalize symbol
+    const rawSym = (params.symbol || '').toUpperCase().trim();
+    const symbol = INDEX_MAP[rawSym] || params.symbol;
+
+    try {
+        // Fetch the full chain
+        const chainData = await schwabFetch(
+            `/marketdata/chains?symbol=${encodeURIComponent(symbol)}&contractType=ALL&strikeCount=40`
+        );
+
+        if (!chainData || chainData.status === 'FAILED') {
+            return { error: `No options chain for ${symbol}. Market may be closed or symbol invalid.` };
+        }
+
+        const spotPrice = chainData.underlyingPrice || chainData.underlying?.last || 0;
+        const callMap = chainData.callExpDateMap || {};
+        const putMap  = chainData.putExpDateMap  || {};
+
+        // Find closest expiry to target DTE
+        const expiries = Object.keys(callMap).map(key => {
+            const [date, dte] = key.split(':');
+            return { key, date, dte: parseInt(dte) || Math.round((new Date(date) - new Date()) / 86400000) };
+        }).sort((a, b) => Math.abs(a.dte - targetDTE) - Math.abs(b.dte - targetDTE));
+
+        if (expiries.length === 0) return { error: 'No expirations found in chain data.' };
+        const bestExpiry = expiries[0];
+        const callStrikes = callMap[bestExpiry.key] || {};
+        const putStrikes  = putMap[bestExpiry.key]  || putMap[Object.keys(putMap).sort()[0]] || {};
+
+        // Helper: find strike closest to target delta
+        function findByDelta(strikesMap, targetAbsDelta, type = 'call') {
+            let best = null, bestDiff = Infinity;
+            for (const [strike, contracts] of Object.entries(strikesMap)) {
+                const c = contracts[0] || {};
+                const d = Math.abs(c.delta || 0);
+                const diff = Math.abs(d - targetAbsDelta);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    best = {
+                        strike: parseFloat(strike), bid: c.bid || 0, ask: c.ask || 0,
+                        mid: ((c.bid || 0) + (c.ask || 0)) / 2,
+                        delta: c.delta, gamma: c.gamma, theta: c.theta, vega: c.vega,
+                        iv: c.volatility, oi: c.openInterest || 0,
+                    };
+                }
+            }
+            return best;
+        }
+
+        // Helper: find strike by offset from a base strike
+        function findByOffset(strikesMap, baseStrike, offset) {
+            const targetStrike = baseStrike + offset;
+            let best = null, bestDiff = Infinity;
+            for (const [strike, contracts] of Object.entries(strikesMap)) {
+                const s = parseFloat(strike);
+                const diff = Math.abs(s - targetStrike);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    const c = contracts[0] || {};
+                    best = {
+                        strike: s, bid: c.bid || 0, ask: c.ask || 0,
+                        mid: ((c.bid || 0) + (c.ask || 0)) / 2,
+                        delta: c.delta, gamma: c.gamma, theta: c.theta, vega: c.vega,
+                        iv: c.volatility, oi: c.openInterest || 0,
+                    };
+                }
+            }
+            return best;
+        }
+
+        let legs = [];
+        let netCredit = 0;
+        let maxProfit = 0, maxLoss = 0;
+        let breakevens = [];
+
+        const defaultWing = wingWidth || (spotPrice > 1000 ? 50 : spotPrice > 100 ? 5 : 1);
+
+        switch (strategy) {
+            case 'iron_condor': {
+                const shortPut  = findByDelta(putStrikes,  shortDelta);
+                const shortCall = findByDelta(callStrikes, shortDelta);
+                const longPut   = shortPut  ? findByOffset(putStrikes,  shortPut.strike,  -defaultWing) : null;
+                const longCall  = shortCall ? findByOffset(callStrikes, shortCall.strike,  defaultWing)  : null;
+                if (!shortPut || !shortCall || !longPut || !longCall) {
+                    return { error: 'Could not find all 4 strikes for iron condor. Try adjusting parameters.' };
+                }
+                netCredit = (shortPut.mid + shortCall.mid - longPut.mid - longCall.mid) * 100 * quantity;
+                const spreadWidth = Math.max(shortCall.strike - longCall.strike, shortPut.strike - longPut.strike) * 100 * quantity;
+                maxProfit = netCredit;
+                maxLoss = spreadWidth - netCredit;
+                breakevens = [
+                    (shortPut.strike - netCredit / (100 * quantity)).toFixed(0),
+                    (shortCall.strike + netCredit / (100 * quantity)).toFixed(0),
+                ];
+                legs = [
+                    { action: 'BUY',  type: 'PUT',  ...longPut,   qty: quantity },
+                    { action: 'SELL', type: 'PUT',  ...shortPut,  qty: quantity },
+                    { action: 'SELL', type: 'CALL', ...shortCall, qty: quantity },
+                    { action: 'BUY',  type: 'CALL', ...longCall,  qty: quantity },
+                ];
+                break;
+            }
+            case 'call_spread': {
+                const shortCall = findByDelta(callStrikes, shortDelta);
+                const longCall  = shortCall ? findByOffset(callStrikes, shortCall.strike, defaultWing) : null;
+                if (!shortCall || !longCall) return { error: 'Could not find strikes for call spread.' };
+                netCredit = (shortCall.mid - longCall.mid) * 100 * quantity;
+                const spreadW = Math.abs(longCall.strike - shortCall.strike) * 100 * quantity;
+                maxProfit = Math.abs(netCredit);
+                maxLoss = spreadW - Math.abs(netCredit);
+                legs = [
+                    { action: 'SELL', type: 'CALL', ...shortCall, qty: quantity },
+                    { action: 'BUY',  type: 'CALL', ...longCall,  qty: quantity },
+                ];
+                break;
+            }
+            case 'put_spread': {
+                const shortPut = findByDelta(putStrikes, shortDelta);
+                const longPut  = shortPut ? findByOffset(putStrikes, shortPut.strike, -defaultWing) : null;
+                if (!shortPut || !longPut) return { error: 'Could not find strikes for put spread.' };
+                netCredit = (shortPut.mid - longPut.mid) * 100 * quantity;
+                const spreadW = Math.abs(shortPut.strike - longPut.strike) * 100 * quantity;
+                maxProfit = Math.abs(netCredit);
+                maxLoss = spreadW - Math.abs(netCredit);
+                legs = [
+                    { action: 'SELL', type: 'PUT', ...shortPut, qty: quantity },
+                    { action: 'BUY',  type: 'PUT', ...longPut,  qty: quantity },
+                ];
+                break;
+            }
+            case 'strangle': {
+                const shortPut  = findByDelta(putStrikes,  shortDelta);
+                const shortCall = findByDelta(callStrikes, shortDelta);
+                if (!shortPut || !shortCall) return { error: 'Could not find strikes for strangle.' };
+                netCredit = (shortPut.mid + shortCall.mid) * 100 * quantity;
+                maxProfit = netCredit;
+                maxLoss = null; // Undefined for naked strangle
+                breakevens = [
+                    (shortPut.strike - netCredit / (100 * quantity)).toFixed(0),
+                    (shortCall.strike + netCredit / (100 * quantity)).toFixed(0),
+                ];
+                legs = [
+                    { action: 'SELL', type: 'PUT',  ...shortPut,  qty: quantity },
+                    { action: 'SELL', type: 'CALL', ...shortCall, qty: quantity },
+                ];
+                break;
+            }
+            case 'straddle': {
+                // ATM straddle
+                const atmCall = findByDelta(callStrikes, 0.50);
+                const atmPut  = atmCall ? findByOffset(putStrikes, atmCall.strike, 0) : null;
+                if (!atmCall || !atmPut) return { error: 'Could not find ATM strikes for straddle.' };
+                netCredit = (atmCall.mid + atmPut.mid) * 100 * quantity;
+                maxProfit = netCredit;
+                breakevens = [
+                    (atmPut.strike - netCredit / (100 * quantity)).toFixed(0),
+                    (atmCall.strike + netCredit / (100 * quantity)).toFixed(0),
+                ];
+                legs = [
+                    { action: 'SELL', type: 'PUT',  ...atmPut,  qty: quantity },
+                    { action: 'SELL', type: 'CALL', ...atmCall, qty: quantity },
+                ];
+                break;
+            }
+            case 'single_call': {
+                const call = findByDelta(callStrikes, shortDelta);
+                if (!call) return { error: 'Could not find call at target delta.' };
+                netCredit = call.mid * 100 * quantity;
+                legs = [{ action: 'SELL', type: 'CALL', ...call, qty: quantity }];
+                maxProfit = netCredit;
+                break;
+            }
+            case 'single_put': {
+                const put = findByDelta(putStrikes, shortDelta);
+                if (!put) return { error: 'Could not find put at target delta.' };
+                netCredit = put.mid * 100 * quantity;
+                legs = [{ action: 'SELL', type: 'PUT', ...put, qty: quantity }];
+                maxProfit = netCredit;
+                break;
+            }
+            default:
+                return { error: `Unsupported strategy: ${strategy}` };
+        }
+
+        // Aggregate Greeks
+        let totalDelta = 0, totalGamma = 0, totalTheta = 0, totalVega = 0;
+        for (const leg of legs) {
+            const sign = leg.action === 'SELL' ? -1 : 1;
+            totalDelta += (leg.delta || 0) * leg.qty * sign;
+            totalGamma += (leg.gamma || 0) * leg.qty * sign;
+            totalTheta += (leg.theta || 0) * leg.qty * sign * 100;
+            totalVega  += (leg.vega  || 0) * leg.qty * sign;
+        }
+
+        return {
+            trade: {
+                strategy: strategy.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()),
+                underlying: symbol,
+                spotPrice,
+                expiry: bestExpiry.date,
+                dte: bestExpiry.dte,
+                legs: legs.map(l => ({
+                    action: l.action, type: l.type, strike: l.strike,
+                    bid: l.bid, ask: l.ask, mid: l.mid?.toFixed(2),
+                    delta: l.delta?.toFixed(3), gamma: l.gamma?.toFixed(4),
+                    theta: l.theta?.toFixed(3), vega: l.vega?.toFixed(3),
+                    iv: l.iv ? `${l.iv.toFixed(1)}%` : null,
+                    qty: l.qty,
+                })),
+                netCredit: netCredit.toFixed(0),
+                maxProfit: maxProfit ? maxProfit.toFixed(0) : 'unlimited risk',
+                maxLoss: maxLoss != null ? maxLoss.toFixed(0) : 'undefined (naked)',
+                breakevens,
+                greeks: {
+                    delta: totalDelta.toFixed(3),
+                    gamma: totalGamma.toFixed(4),
+                    thetaPerDay: `$${totalTheta.toFixed(2)}`,
+                    vega: totalVega.toFixed(3),
+                },
+            },
+            note: 'This is a proposed trade structure. Review strikes and quantities before placing any order.',
+        };
+    } catch (err) {
+        return { error: `Failed to build trade: ${err.message}` };
+    }
+}
+
+// ── run_backtest (Phase 1 — skeleton) ────────────────────────────────
+// Phase 2 will add a Python sidecar for actual backtesting execution.
+// Architecture: POST /api/backtest with strategy spec → Python subprocess
+// using vectorbt or custom engine → returns equity curve + metrics.
+
+function runBacktest(params) {
+    const {
+        strategy,
+        symbol,
+        startDate = new Date(Date.now() - 365 * 86400000).toISOString().split('T')[0],
+        endDate = new Date().toISOString().split('T')[0],
+        capitalAllocation = 100000,
+    } = params;
+
+    return {
+        status: 'phase1_preview',
+        message: `Backtesting engine is in development (Phase 1). Here's what I understood from your request:`,
+        parsedStrategy: {
+            description: strategy,
+            symbol: symbol.toUpperCase(),
+            period: `${startDate} to ${endDate}`,
+            startingCapital: `$${capitalAllocation.toLocaleString()}`,
+        },
+        plannedMetrics: [
+            'Total Return (%)',
+            'CAGR (%)',
+            'Sharpe Ratio',
+            'Max Drawdown (%)',
+            'Win Rate (%)',
+            'Profit Factor',
+            'Average Trade P&L',
+            'Number of Trades',
+        ],
+        plannedOutputs: [
+            'Equity curve chart',
+            'Drawdown chart',
+            'Monthly returns heatmap',
+            'Trade log with entry/exit dates',
+        ],
+        roadmap: 'Phase 2 will include a Python execution environment (vectorbt) with sandboxed strategy code generation. The AI agent will translate your natural language strategy into deterministic Python code, execute it against historical data, and return full performance analytics.',
+    };
+}
+
+// ── create_alert ───────────────────────────────────────────────────────
+
+function createAlertTool(params) {
+    try {
+        const alert = createAlert({
+            type:        'price',
+            symbol:      params.symbol,
+            condition:   params.condition,
+            targetPrice: params.targetPrice,
+            message:     params.message || null,
+            channels:    params.channels || ['popup'],
+            createdFrom: 'chat',
+        });
+        return {
+            ...alert,
+            confirmation: `✅ Alert created: ${alert.symbol} ${alert.condition} $${alert.targetPrice}. You'll be notified via ${alert.channels.join(', ')}.`,
+        };
+    } catch (err) {
+        return { error: `Failed to create alert: ${err.message}` };
+    }
 }
 
 // ── manage_watchlist ───────────────────────────────────────────────────

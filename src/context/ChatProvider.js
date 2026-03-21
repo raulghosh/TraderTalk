@@ -111,6 +111,34 @@ export function ChatProvider({ children }) {
         fetchContext();
     }, []);
 
+    // ── Model selection (persisted in localStorage) ──────────────────────
+    const [selectedProvider, setSelectedProvider] = useState('gemini');
+    const [selectedModel,    setSelectedModel]    = useState('gemini-2.5-flash');
+    const [availableProviders, setAvailableProviders] = useState([]);
+
+    useEffect(() => {
+        try {
+            const sp = localStorage.getItem('plasma-llm-provider');
+            const sm = localStorage.getItem('plasma-llm-model');
+            if (sp) setSelectedProvider(sp);
+            if (sm) setSelectedModel(sm);
+        } catch {}
+        // Fetch available providers
+        fetch('/api/llm/providers')
+            .then(r => r.ok ? r.json() : [])
+            .then(setAvailableProviders)
+            .catch(() => {});
+    }, []);
+
+    const selectModel = (provider, model) => {
+        setSelectedProvider(provider);
+        setSelectedModel(model);
+        try {
+            localStorage.setItem('plasma-llm-provider', provider);
+            localStorage.setItem('plasma-llm-model',    model);
+        } catch {}
+    };
+
     const sendMessage = async (text) => {
         const userMsg = {
             id: `msg-${Date.now()}`,
@@ -129,8 +157,10 @@ export function ChatProvider({ children }) {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    message: text,
+                    message:      text,
                     tradeContext: richContext || liveContext || {},
+                    provider:     selectedProvider,
+                    model:        selectedModel,
                 }),
             });
 
@@ -165,8 +195,29 @@ export function ChatProvider({ children }) {
 
     const clearChat = () => dispatch({ type: 'CLEAR' });
 
+    // Panel open state (persisted in localStorage)
+    const [isPanelOpen, setIsPanelOpen] = useState(false);
+    useEffect(() => {
+        try {
+            const stored = localStorage.getItem('plasma-chat-panel-open');
+            if (stored === 'true') setIsPanelOpen(true);
+        } catch {}
+    }, []);
+    const togglePanel = () => {
+        setIsPanelOpen(prev => {
+            const next = !prev;
+            try { localStorage.setItem('plasma-chat-panel-open', String(next)); } catch {}
+            return next;
+        });
+    };
+
     return (
-        <ChatContext.Provider value={{ ...state, sendMessage, clearChat }}>
+        <ChatContext.Provider value={{
+            ...state,
+            sendMessage, clearChat,
+            isPanelOpen, togglePanel,
+            selectedProvider, selectedModel, availableProviders, selectModel,
+        }}>
             {children}
         </ChatContext.Provider>
     );

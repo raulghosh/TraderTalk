@@ -1,88 +1,157 @@
 /**
  * GET /api/schwab/market-vitals
  *
- * Returns S&P 500 valuation metrics fetched from Schwab:
- *  - peRatio      — trailing P/E (TTM) via SPY fundamentals
- *  - divYield     — dividend yield % via SPY fundamentals
- *  - currentPrice — latest $SPX price
- *  - sma200       — 200-day simple moving average of $SPX
- *  - premiumPct   — % above/below 200-day SMA (+ = premium, - = discount)
+ * S&P 500 valuation metrics from multiple reliable free sources:
  *
- * Data sources:
- *  - SPY P/E + div yield: Schwab /instruments?symbol=SPY&projection=fundamental
- *  - 200-day SMA: Schwab /pricehistory?symbol=$SPX&periodType=year&period=1&...
+ *  - peRatio    — trailing P/E (TTM) via multpl.com (S&P 500 index)
+ *  - divYield   — dividend yield % via multpl.com (S&P 500 index)
+ *  - sma200     — 200-day SMA of $SPX via Schwab price history
+ *  - premiumPct — % premium/discount of SPX vs 200d SMA
+ *
+ * Why not Schwab for P/E?
+ *   Schwab's /instruments?projection=fundamental returns an ETF-internal
+ *   metric (NAV-based), NOT the aggregate S&P 500 trailing earnings P/E.
+ *
+ * Why not Yahoo Finance?
+ *   Yahoo Finance's v10 quoteSummary API frequently returns 429 rate-limit
+ *   errors when called server-side.  multpl.com (sourced from Robert Shiller /
+ *   S&P data) is a reliable scrape target for the true index P/E.
  */
 
 import { NextResponse } from 'next/server';
 import { schwabFetch } from '@/lib/schwabServer';
 
-// 15-min cache — prices move but valuation metrics are stable intraday
+// 30-min cache — P/E and div yield are daily figures, 200d SMA barely moves
 let _cache = null;
 let _cacheTs = 0;
-const TTL = 15 * 60 * 1000;
+const TTL = 30 * 60 * 1000;
+
+// ── multpl.com helpers ────────────────────────────────────────────────────
+
+const MULTPL_HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ' +
+                  'AppleWebKit/537.36 (KHTML, like Gecko) ' +
+                  'Chrome/120.0.0.0 Safari/537.36',
+    'Accept': 'text/html,application/xhtml+xml',
+};
+
+/**
+ * Scrape the "current" value from a multpl.com page.
+ * The page always contains:  <div id="current"> … 27.89 … </div>
+ */
+async function scrapMultpl(url) {
+    const res = await fetch(url, { headers: MULTPL_HEADERS });
+    if (!res.ok) throw new Error(`multpl.com responded ${res.status} for ${url}`);
+
+    const html  = await res.text();
+    // Extract just the first numeric token inside id="current"
+    const block = html.match(/id="current"[^>]*>([\s\S]{0,600}?)<div id="timestamp"/)?.[1] ?? '';
+    const num   = block.match(/([\d]+\.[\d]+)/)?.[1];
+    if (!num) throw new Error(`Could not parse value from ${url}`);
+    return parseFloat(num);
+}
+
+async function fetchMultplFundamentals() {
+    const [pe, dy] = await Promise.all([
+        scrapMultpl('https://www.multpl.com/s-p-500-pe-ratio'),
+        scrapMultpl('https://www.multpl.com/s-p-500-dividend-yield'),
+    ]);
+
+    return {
+        peRatio:   Math.round(pe  * 10)  / 10,
+        divYield:  Math.round(dy  * 100) / 100,
+        peSource:  'multpl.com (S&P 500 TTM)',
+        divSource: 'multpl.com (S&P 500)',
+    };
+}
+
+// ── Route handler ─────────────────────────────────────────────────────────
 
 export async function GET() {
     if (_cache && Date.now() - _cacheTs < TTL) {
         return NextResponse.json(_cache);
     }
 
-    try {
-        // Fetch SPY fundamentals and SPX price history in parallel
-        const [fundData, histData] = await Promise.all([
-            schwabFetch('/marketdata/instruments?symbol=SPY&projection=fundamental'),
-            schwabFetch('/marketdata/pricehistory?symbol=%24SPX&periodType=year&period=2&frequencyType=daily&frequency=1'),
-        ]);
+    // Run multpl.com + Schwab price history + live SPX quote in parallel
+    const [multplResult, histData, quoteResult] = await Promise.allSettled([
+        fetchMultplFundamentals(),
+        schwabFetch('/marketdata/pricehistory?symbol=%24SPX&periodType=year&period=2&frequencyType=daily&frequency=1'),
+        schwabFetch('/marketdata/quotes?symbols=%24SPX'),
+    ]);
 
-        // ── SPY fundamentals ──────────────────────────────────────────────
-        // Schwab returns either an array or { instruments: [...] }
-        const instruments = Array.isArray(fundData)
-            ? fundData
-            : (fundData?.instruments || []);
-        const spy = instruments[0]?.fundamental || {};
+    // ── P/E and Dividend Yield (multpl.com) ──────────────────────────────
+    let peRatio  = null;
+    let divYield = null;
+    let peSource = 'unavailable';
+    let divSource = 'unavailable';
 
-        const peRatio  = spy.peRatio  != null ? Math.round(spy.peRatio  * 10) / 10 : null;
-        const divYield = spy.divYield != null ? Math.round(spy.divYield * 100) / 100 : null;
+    if (multplResult.status === 'fulfilled') {
+        ({ peRatio, divYield, peSource, divSource } = multplResult.value);
+    } else {
+        console.warn('[MarketVitals] multpl.com failed:', multplResult.reason?.message);
+    }
 
-        // ── $SPX 200-day SMA ─────────────────────────────────────────────
-        const candles = histData?.candles || [];
+    // ── Live SPX quote (real-time) ──────────────────────────────────────
+    let livePrice   = null;
+    let priceSource = 'eod';
 
-        let sma200 = null;
-        let currentPrice = null;
-        let premiumPct = null;
+    if (quoteResult.status === 'fulfilled') {
+        const spxQuote = quoteResult.value?.['$SPX']?.quote || {};
+        livePrice = spxQuote.lastPrice || spxQuote.closePrice || null;
+        if (livePrice) priceSource = 'realtime';
+    } else {
+        console.warn('[MarketVitals] SPX quote failed:', quoteResult.reason?.message);
+    }
+
+    // ── $SPX 200-day SMA (Schwab price history — EOD) ───────────────────
+    let sma200       = null;
+    let eodPrice     = null;
+    let candleCount  = 0;
+
+    if (histData.status === 'fulfilled') {
+        const candles = histData.value?.candles || [];
+        candleCount = candles.length;
 
         if (candles.length >= 2) {
-            // Most recent close
-            currentPrice = candles[candles.length - 1].close;
+            eodPrice = candles[candles.length - 1].close;
 
-            // Take the last 200 closes (or however many we have)
             const lookback = candles.slice(-200);
             const sum = lookback.reduce((acc, c) => acc + c.close, 0);
             sma200 = Math.round((sum / lookback.length) * 100) / 100;
-
-            // Premium = (currentPrice / sma200 - 1) * 100
-            premiumPct = Math.round(((currentPrice / sma200) - 1) * 10000) / 100;
         }
+    } else {
+        console.warn('[MarketVitals] Schwab price history failed:', histData.reason?.message);
+    }
 
-        const result = {
-            // Fundamentals (via SPY as S&P 500 proxy)
-            peRatio,
-            divYield,
-            peSource:    'SPY (Trailing TTM)',
-            divSource:   'SPY (Trailing)',
-            // 200-day SMA
-            currentPrice: currentPrice ? Math.round(currentPrice * 100) / 100 : null,
-            sma200,
-            premiumPct,
-            candleCount: candles.length,
-            fetchedAt: new Date().toISOString(),
-        };
+    // Use live price when available, fall back to EOD candle close
+    const currentPrice = livePrice || eodPrice;
+    const premiumPct   = currentPrice && sma200
+        ? Math.round(((currentPrice / sma200) - 1) * 10000) / 100
+        : null;
 
+    const result = {
+        peRatio,
+        divYield,
+        peSource,
+        divSource,
+        currentPrice: currentPrice ? Math.round(currentPrice * 100) / 100 : null,
+        priceSource,
+        sma200,
+        premiumPct,
+        candleCount,
+        fetchedAt: new Date().toISOString(),
+    };
+
+    // Only cache if we got at least partial data
+    if (peRatio != null || sma200 != null) {
         _cache   = result;
         _cacheTs = Date.now();
-        return NextResponse.json(result);
-    } catch (err) {
-        console.error('[MarketVitals]', err.message);
-        if (_cache) return NextResponse.json({ ..._cache, stale: true });
-        return NextResponse.json({ error: err.message }, { status: 500 });
     }
+
+    // Return stale cache on total failure rather than an error
+    if (peRatio == null && sma200 == null && _cache) {
+        return NextResponse.json({ ..._cache, stale: true });
+    }
+
+    return NextResponse.json(result);
 }

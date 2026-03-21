@@ -1,122 +1,80 @@
 import { NextResponse } from 'next/server';
 import { buildFullContext } from '@/lib/contextBuilder';
 import { TOOL_DEFINITIONS, executeTool } from '@/lib/agents';
+import { getLLMApiKey } from '@/lib/credentialStore';
+import * as geminiProvider    from '@/lib/llmProviders/gemini';
+import * as openaiProvider    from '@/lib/llmProviders/openai';
+import * as anthropicProvider from '@/lib/llmProviders/anthropic';
 
-const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+const PROVIDERS = {
+    gemini:    geminiProvider,
+    openai:    openaiProvider,
+    anthropic: anthropicProvider,
+};
+
+const DEFAULT_MODELS = {
+    gemini:    'gemini-2.5-flash',
+    openai:    'gpt-4o',
+    anthropic: 'claude-sonnet-4-20250514',
+};
 
 /**
  * POST /api/chat
- * Receives { message, tradeContext } and returns a Gemini-generated response.
- * Uses Gemini function calling for tool execution (charts, Greeks, options chain, watchlist).
+ * Body: { message, tradeContext, provider?, model? }
  */
 export async function POST(request) {
-  try {
-    const { message, tradeContext } = await request.json();
+    try {
+        const { message, tradeContext, provider = 'gemini', model } = await request.json();
 
-    if (!message) {
-      return NextResponse.json({ error: 'message is required' }, { status: 400 });
-    }
-
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey || apiKey === 'your_gemini_api_key_here') {
-      return NextResponse.json({ error: 'Gemini API key not configured' }, { status: 500 });
-    }
-
-    // Build the system prompt with rich context
-    const systemPrompt = await buildSystemPrompt(tradeContext);
-
-    // Build Gemini request with function calling
-    const contents = [{ role: 'user', parts: [{ text: message }] }];
-
-    const geminiTools = [{
-      functionDeclarations: TOOL_DEFINITIONS.map(t => ({
-        name: t.name,
-        description: t.description,
-        parameters: t.parameters,
-      })),
-    }];
-
-    let actionResult = null;
-    let finalText = '';
-    let attempts = 0;
-
-    // Function calling loop (max 3 round-trips)
-    while (attempts < 3) {
-      attempts++;
-
-      const res = await fetch(`${GEMINI_URL}?key=${apiKey}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          system_instruction: { parts: [{ text: systemPrompt }] },
-          contents,
-          tools: geminiTools,
-          generationConfig: { temperature: 0.7, maxOutputTokens: 4096, topP: 0.9 },
-        }),
-      });
-
-      if (!res.ok) {
-        const errText = await res.text();
-        console.error('[Gemini]', res.status, errText);
-        return NextResponse.json({ error: `Gemini API error: ${res.status}` }, { status: 502 });
-      }
-
-      const data = await res.json();
-      const candidate = data?.candidates?.[0];
-      const parts = candidate?.content?.parts || [];
-
-      // Check for function calls
-      const fnCall = parts.find(p => p.functionCall);
-      if (fnCall) {
-        const { name, args } = fnCall.functionCall;
-        console.log(`[Agent] Tool call: ${name}(${JSON.stringify(args)})`);
-
-        const toolResult = await executeTool(name, args, tradeContext);
-
-        // Handle chart/watchlist actions (client-side effects)
-        if (name === 'show_chart') {
-          actionResult = toolResult;
-        } else if (name === 'manage_watchlist') {
-          if (toolResult.added || toolResult.removed) {
-            actionResult = { type: 'watchlist', ...toolResult };
-          }
+        if (!message) {
+            return NextResponse.json({ error: 'message is required' }, { status: 400 });
         }
 
-        // Add the function call and response to the conversation
-        contents.push({ role: 'model', parts: [{ functionCall: { name, args } }] });
-        contents.push({ role: 'function', parts: [{ functionResponse: { name, response: { content: toolResult } } }] });
+        const providerModule = PROVIDERS[provider];
+        if (!providerModule) {
+            return NextResponse.json({ error: `Unknown provider: ${provider}` }, { status: 400 });
+        }
 
-        continue; // Loop back to get Gemini's final text
-      }
+        const apiKey = getLLMApiKey(provider);
+        if (!apiKey) {
+            return NextResponse.json(
+                { error: `${provider} API key not configured. Add it in Profile → API Keys.` },
+                { status: 500 }
+            );
+        }
 
-      // Text response (no more tool calls)
-      finalText = parts.find(p => p.text)?.text || 'No response generated.';
-      break;
+        const selectedModel = model || DEFAULT_MODELS[provider];
+        const systemPrompt  = await buildSystemPrompt(tradeContext);
+
+        const { text, action } = await providerModule.chat({
+            apiKey,
+            systemPrompt,
+            userMessage:  message,
+            toolDefs:     TOOL_DEFINITIONS,
+            executeTool,
+            tradeContext,
+            model:        selectedModel,
+        });
+
+        return NextResponse.json({ response: text, action });
+    } catch (err) {
+        console.error('[Chat API] Error:', err);
+        return NextResponse.json({ error: err.message }, { status: 500 });
     }
-
-    return NextResponse.json({ response: finalText, action: actionResult });
-  } catch (err) {
-    console.error('[Chat API] Error:', err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
-  }
 }
 
 async function buildSystemPrompt(tradeContext) {
-  // If the client passed a rich context (from /api/chat/context), use it directly.
-  // Otherwise fall back to building context server-side from the local store.
-  let context = tradeContext;
+    let context = tradeContext;
 
-  if (!context || (!context.schemaDoc && !context.recentTrades)) {
-    // Enrich with live positions/account if provided in old format
-    const positions = tradeContext?.positions || [];
-    const accountInfo = tradeContext?.accountInfo || null;
-    context = await buildFullContext(positions, accountInfo);
-  }
+    if (!context || (!context.schemaDoc && !context.recentTrades)) {
+        const positions   = tradeContext?.positions   || [];
+        const accountInfo = tradeContext?.accountInfo || null;
+        context = await buildFullContext(positions, accountInfo);
+    }
 
-  // Build risk summary string for options
-  const optPositions = (context.openPositions || []).filter(p => p.type === 'OPTION');
-  const pg = context.portfolioGreeks;
-  const riskSection = optPositions.length > 0 ? `
+    const optPositions = (context.openPositions || []).filter(p => p.type === 'OPTION');
+    const pg           = context.portfolioGreeks;
+    const riskSection  = optPositions.length > 0 ? `
 ## Options Risk (Greeks)
 Each option position includes: delta, gamma, theta ($/contract/day), vega, IV.
 thetaDollarsPerDay = theta x |qty| x 100 (sign: positive = you receive decay, negative = you pay decay)
@@ -130,17 +88,17 @@ ${pg ? `- Total Theta: $${pg.totalThetaPerDay?.toFixed(2)}/day (${pg.totalThetaP
 
 ### Per-position Greeks:
 ${optPositions.map(p => {
-  const greekStr = [
-    p.delta  != null ? `\u0394=${p.delta.toFixed(3)}`  : null,
-    p.gamma  != null ? `\u0393=${p.gamma.toFixed(4)}`  : null,
-    p.theta  != null ? `\u0398=$${(p.theta * Math.abs(p.qty) * 100).toFixed(2)}/d` : null,
-    p.vega   != null ? `\u03BD=${p.vega.toFixed(3)}`   : null,
-    p.iv     != null ? `IV=${(p.iv * 100).toFixed(1)}%` : null,
-  ].filter(Boolean).join(', ');
-  return `- ${p.isShort ? 'SHORT' : 'LONG'} ${Math.abs(p.qty)}x ${p.symbol} (${p.underlying}) — ${greekStr || 'Greeks pending'} — MV: $${p.marketValue?.toFixed(2)}`;
+    const greekStr = [
+        p.delta  != null ? `Δ=${p.delta.toFixed(3)}`  : null,
+        p.gamma  != null ? `Γ=${p.gamma.toFixed(4)}`  : null,
+        p.theta  != null ? `Θ=$${(p.theta * Math.abs(p.qty) * 100).toFixed(2)}/d` : null,
+        p.vega   != null ? `ν=${p.vega.toFixed(3)}`   : null,
+        p.iv     != null ? `IV=${(p.iv * 100).toFixed(1)}%` : null,
+    ].filter(Boolean).join(', ');
+    return `- ${p.isShort ? 'SHORT' : 'LONG'} ${Math.abs(p.qty)}x ${p.symbol} (${p.underlying}) — ${greekStr || 'Greeks pending'} — MV: $${p.marketValue?.toFixed(2)}`;
 }).join('\n')}` : '';
 
-  const prompt = `You are an expert options trading assistant with access to the user's live Schwab brokerage data including Greeks and risk metrics.
+    return `You are an expert options trading assistant with access to the user's live Schwab brokerage data including Greeks and risk metrics.
 
 ${context.schemaDoc || ''}
 
@@ -156,40 +114,26 @@ ${JSON.stringify(context.portfolio, null, 2)}
 ${JSON.stringify(context.openPositions, null, 2)}
 ${riskSection}
 
-## Recent Trades (${(context.recentTrades || []).length} of ${context.tradeCount || 0} total, ${context.dateRange?.from} to ${context.dateRange?.to}):
+## Recent Trades (${(context.recentTrades || []).length} of ${context.tradeCount || 0} total):
 ${JSON.stringify(context.recentTrades, null, 2)}
 
 ## Available Tools
-You have access to these tools that you can call:
 - calculate_greeks: Compute aggregated Greeks for the portfolio or custom legs
 - show_chart: Open a price chart with technical indicators
 - analyze_options_chain: Analyze options chain (vol surface, skew, max pain, put/call ratio)
 - manage_watchlist: Add/remove symbols from the watchlist
+- create_alert: Create a price or condition alert for a symbol
 
-Use these tools whenever the user's request would benefit from live data or computation.
-When asked about risk/Greeks, ALWAYS use calculate_greeks with scope="portfolio" to get live data.
-When asked about options chain, skew, vol surface, or max pain, use analyze_options_chain.
+Use tools whenever live data or computation would help. When asked about risk/Greeks, ALWAYS use calculate_greeks with scope="portfolio".
+When the user asks to "alert me when X" or "notify me if Y", ALWAYS use create_alert.
 
-IMPORTANT — Symbol formats for analyze_options_chain:
-- Equities/ETFs: AAPL, SPY, QQQ, IWM, TSLA (no prefix)
-- Indices MUST use $ prefix: $SPX (not SPX), $NDX (not NDX), $RUT (not RUT), $VIX (not VIX)
+IMPORTANT — Symbol formats: Indices MUST use $ prefix: $SPX, $NDX, $RUT, $VIX.
 
-When asked about risk, Greeks, or exposure:
-- Summarize portfolio-level theta, delta, gamma, vega
-- Explain what each means in plain English (e.g. "You collect $X per day in theta decay")
-- Flag any concentrated risk (large delta, high gamma near expiry, etc.)
-- Relate risk to current market context (VIX regime, days to OpEx, FOMC proximity)
-Be concise, specific, and use actual numbers from the data above.
-
-Translate user chart requests:
+Translate chart requests:
 - "hourly" -> frequencyType: minute, frequency: 60
 - "30 min" -> frequencyType: minute, frequency: 30
 - "daily" -> frequencyType: daily, frequency: 1
-- "1 week" -> periodType: day, period: 5
 - "1 month" -> periodType: month, period: 1
-- "moving average" / "MA" / "SMA" -> SMA with the stated period or SMA20 default
-- "EMA" -> EMA with stated period or EMA21 default
-- "bollinger" / "bands" / "BB" -> BB20`;
-
-  return prompt;
+- "moving average" / "SMA" -> SMA with stated period or SMA20 default
+- "bollinger" / "BB" -> BB20`;
 }

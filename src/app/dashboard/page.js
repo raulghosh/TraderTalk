@@ -4,10 +4,11 @@ import {
     DollarSign, TrendingUp, TrendingDown, Wallet,
     ArrowUpRight, ArrowDownRight, Clock, Activity, Zap,
     BarChart2, Lock, Unlock, Target, RefreshCw, AlertTriangle,
-    Calendar, Waves, Gauge,
+    Calendar, Waves, Gauge, ChevronDown, ChevronRight, Layers, Shield,
 } from 'lucide-react';
 import { computeRealizedPnl, computeUnrealizedPnl, computeDailyRealizedPnl, filterYtd } from '@/lib/pnlUtils';
 import { fearGreedColor } from '@/lib/fearGreed';
+import { parseOptionSymbol, aggregateGreeks, strategyRiskSummary } from '@/lib/optionUtils';
 
 // ── helpers ──────────────────────────────────────────────────────────────
 
@@ -19,14 +20,14 @@ function fmtPnl(v, decimals = 0) {
     return `${sign}${v < 0 ? '-' : ''}${fmtMoney(v, decimals)}`;
 }
 
-// ETF recommendations — cheapest by category
+// ETF recommendations — cheapest by category (static data, AI recs coming soon)
 const ETF_PICKS = [
-    { category: 'S&P 500',       symbol: 'VOO',  name: 'Vanguard S&P 500 ETF',            er: '0.03%' },
-    { category: 'S&P 500',       symbol: 'SPLG', name: 'SPDR Portfolio S&P 500 ETF',       er: '0.02%' },
-    { category: 'NASDAQ 100',    symbol: 'QQQM', name: 'Invesco NASDAQ 100 ETF',           er: '0.15%' },
-    { category: 'Russell 2000',  symbol: 'VTWO', name: 'Vanguard Russell 2000 ETF',        er: '0.10%' },
-    { category: 'Semiconductors',symbol: 'SMH',  name: 'VanEck Semiconductor ETF',         er: '0.35%' },
-    { category: 'Semiconductors',symbol: 'SOXX', name: 'iShares Semiconductor ETF',        er: '0.35%' },
+    { category: 'S&P 500',       symbol: 'VOO',  name: 'Vanguard S&P 500 ETF',            er: '0.03%', trackingError: '0.02%', aum: '$560B' },
+    { category: 'S&P 500',       symbol: 'SPLG', name: 'SPDR Portfolio S&P 500 ETF',       er: '0.02%', trackingError: '0.03%', aum: '$45B' },
+    { category: 'NASDAQ 100',    symbol: 'QQQM', name: 'Invesco NASDAQ 100 ETF',           er: '0.15%', trackingError: '0.04%', aum: '$33B' },
+    { category: 'Russell 2000',  symbol: 'VTWO', name: 'Vanguard Russell 2000 ETF',        er: '0.10%', trackingError: '0.05%', aum: '$12B' },
+    { category: 'Semiconductors',symbol: 'SMH',  name: 'VanEck Semiconductor ETF',         er: '0.35%', trackingError: '0.08%', aum: '$23B' },
+    { category: 'Semiconductors',symbol: 'SOXX', name: 'iShares Semiconductor ETF',        er: '0.35%', trackingError: '0.09%', aum: '$16B' },
 ];
 
 // ── main ─────────────────────────────────────────────────────────────────
@@ -45,6 +46,8 @@ export default function DashboardPage() {
     const [marketVitals, setMarketVitals] = useState(null);
     const [syncing,      setSyncing]      = useState(false);
     const [syncError,    setSyncError]    = useState(null);
+    const [strategies,   setStrategies]   = useState([]);
+    const [expandedStrats, setExpandedStrats] = useState(new Set());
 
     const mtmChartRef  = useRef(null);
     const cumChartRef  = useRef(null);
@@ -150,6 +153,15 @@ export default function DashboardPage() {
                     }
                 } catch {}
 
+                // Fetch open strategies
+                try {
+                    const stratRes = await fetch('/api/strategies?status=open');
+                    if (stratRes.ok) {
+                        const sd = await stratRes.json();
+                        setStrategies(sd.strategies || sd || []);
+                    }
+                } catch {}
+
                 // Fetch watchlist + ETF quotes in parallel
                 try {
                     const etfSymbols = [...new Set(ETF_PICKS.map(e => e.symbol))].join(',');
@@ -203,6 +215,49 @@ export default function DashboardPage() {
     })), [positions]);
 
     const totalDayPnl = livePositions.reduce((s, p) => s + p.dayPnl, 0);
+
+    // ── Strategy grouping ────────────────────────────────────────────
+    const { strategyCards, ungroupedPositions, portfolioRisk } = useMemo(() => {
+        if (!strategies.length || !livePositions.length) {
+            return { strategyCards: [], ungroupedPositions: livePositions, portfolioRisk: null };
+        }
+
+        // Build a set of all symbols claimed by strategies
+        const claimedSymbols = new Set();
+        const cards = strategies.map(strat => {
+            const legs = (strat.positionSymbols || []).map(sym => {
+                const pos = livePositions.find(p => p.symbol === sym);
+                if (!pos) return null;
+                claimedSymbols.add(sym);
+                return {
+                    ...pos,
+                    parsedOption: parseOptionSymbol(sym),
+                };
+            }).filter(Boolean);
+
+            const greeks = aggregateGreeks(legs);
+            const risk   = strategyRiskSummary(strat.type, legs);
+
+            return { ...strat, legs, greeks, risk };
+        }).filter(c => c.legs.length > 0);
+
+        const ungrouped = livePositions.filter(p => !claimedSymbols.has(p.symbol));
+
+        // Portfolio-level risk (sum all strategy Greeks)
+        let totalTheta = 0, totalDelta = 0;
+        cards.forEach(c => {
+            if (c.greeks) {
+                totalTheta += c.greeks.theta * 100; // convert to $/day
+                totalDelta += c.greeks.delta;
+            }
+        });
+
+        return {
+            strategyCards: cards,
+            ungroupedPositions: ungrouped,
+            portfolioRisk: cards.length > 0 ? { theta: totalTheta, delta: totalDelta, count: cards.length } : null,
+        };
+    }, [strategies, livePositions]);
 
     // ── P&L analysis ─────────────────────────────────────────────────
     // Use local store trades for realized P&L (longer history)
@@ -442,57 +497,179 @@ export default function DashboardPage() {
                 <PnlCard icon={<Unlock size={13} />}   title="Running P&L"        value={unrealized.total} sub="Open positions (unrealized)"      accent="#06b6d4" />
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 'var(--space-md)', marginBottom: 'var(--space-lg)' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 'var(--space-md)', marginBottom: 'var(--space-lg)' }}>
                 <PnlCard icon={<BarChart2 size={13} />}    title="Options & Futures"  value={optionsFuturesPnl}
                     sub={`Cryst. ${fmtPnl(realized.options+realized.futures)} · Open ${fmtPnl(unrealized.options+unrealized.futures)}`}
                     accent="#8b5cf6" />
                 <PnlCard icon={<DollarSign size={13} />}   title="Stocks"             value={stocksPnl}
                     sub={`Cryst. ${fmtPnl(realized.equity)} · Open ${fmtPnl(unrealized.equity)}`}
                     accent="#10b981" />
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
-                    <PnlCard icon={<TrendingDown size={13} />} title="STCG ≤ 1 yr"  value={realized.stcg}
-                        sub="Short-term gains (est.)" accent="#ef4444" compact />
-                    <PnlCard icon={<TrendingUp size={13} />}   title="LTCG > 1 yr"  value={realized.ltcg}
-                        sub="Long-term gains (est.)"  accent="#10b981" compact />
-                </div>
             </div>
 
-            {/* ── Current Positions table ──────────────────────────── */}
-            <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
-                <div className="card-header">
-                    <span className="card-title"><Activity size={13} /> Current Positions</span>
-                    <span className="badge badge-green">{livePositions.length} open</span>
+            {/* ── Current Positions (Strategy-Grouped) ────────────── */}
+            <div style={{ marginBottom: 'var(--space-lg)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 'var(--space-md)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <Layers size={14} style={{ color: 'var(--accent-primary)' }} />
+                        <span style={{ fontWeight: 600, fontSize: 14, color: 'var(--text-primary)' }}>
+                            Current Positions
+                        </span>
+                        <span className="badge badge-green">{livePositions.length} open</span>
+                    </div>
+                    {portfolioRisk && (
+                        <div style={{ display: 'flex', gap: 16, fontSize: 11 }}>
+                            <span style={{ color: 'var(--text-muted)' }}>
+                                <Shield size={11} style={{ marginRight: 3, verticalAlign: -1 }} />
+                                {portfolioRisk.count} {portfolioRisk.count === 1 ? 'strategy' : 'strategies'}
+                            </span>
+                            <span style={{ color: portfolioRisk.theta >= 0 ? '#10b981' : '#ef4444' }}>
+                                {'\u0398'} ${portfolioRisk.theta.toFixed(0)}/day
+                            </span>
+                            <span style={{ color: 'var(--text-secondary)' }}>
+                                {'\u0394'} {portfolioRisk.delta.toFixed(1)}
+                            </span>
+                        </div>
+                    )}
                 </div>
-                {livePositions.length > 0 ? (
-                    <table className="data-table">
-                        <thead>
-                            <tr><th>Symbol</th><th>Description</th><th>Qty</th><th>Avg Price</th><th>Mkt Value</th><th>Day P&L</th></tr>
-                        </thead>
-                        <tbody>
-                            {livePositions.map((p, i) => (
-                                <tr key={i}>
-                                    <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>
-                                        {p.symbol.length > 10 ? p.symbol.substring(0, 6).trim() : p.symbol}
-                                    </td>
-                                    <td style={{ fontSize: 11, color: 'var(--text-muted)', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                        {p.description}
-                                    </td>
-                                    <td style={{ fontSize: 12 }}>{p.quantity}</td>
-                                    <td style={{ fontSize: 12 }}>${p.avgPrice.toFixed(2)}</td>
-                                    <td style={{ fontSize: 12 }}>${p.marketValue.toLocaleString(undefined, { maximumFractionDigits: 0 })}</td>
-                                    <td className={p.dayPnl >= 0 ? 'stat-positive' : 'stat-negative'}>
-                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 12 }}>
-                                            {p.dayPnl >= 0 ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
-                                            {fmtPnl(p.dayPnl, 2)}
-                                            <span style={{ fontSize: 10, opacity: 0.7 }}>({p.dayPnlPct >= 0 ? '+' : ''}{p.dayPnlPct.toFixed(2)}%)</span>
-                                        </span>
-                                    </td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                ) : (
-                    <p style={{ padding: 20, color: 'var(--text-muted)', textAlign: 'center', fontSize: 13 }}>No open positions</p>
+
+                {/* Strategy cards */}
+                {strategyCards.map(strat => {
+                    const isExpanded = expandedStrats.has(strat.id);
+                    const typeColors = {
+                        'Iron Condor': '#f59e0b', 'Call Spread': '#3b82f6', 'Put Spread': '#3b82f6',
+                        'Short Strangle': '#8b5cf6', 'Long Call': '#10b981', 'Short Put': '#ef4444',
+                    };
+                    const color = typeColors[strat.type] || '#6366f1';
+
+                    return (
+                        <div key={strat.id} className="card" style={{ marginBottom: 'var(--space-sm)', overflow: 'hidden' }}>
+                            <div
+                                style={{
+                                    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                                    padding: '10px 14px', cursor: 'pointer',
+                                }}
+                                onClick={() => setExpandedStrats(prev => {
+                                    const next = new Set(prev);
+                                    next.has(strat.id) ? next.delete(strat.id) : next.add(strat.id);
+                                    return next;
+                                })}
+                            >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                    {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                                    <span style={{
+                                        fontSize: 9, padding: '2px 8px', borderRadius: 12,
+                                        background: `${color}22`, color, fontWeight: 600,
+                                        textTransform: 'uppercase', letterSpacing: 0.5,
+                                    }}>{strat.type}</span>
+                                    <span style={{ fontWeight: 600, fontSize: 13, color: 'var(--text-primary)' }}>
+                                        {strat.underlying || strat.name}
+                                    </span>
+                                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                                        {strat.legs.length} leg{strat.legs.length !== 1 ? 's' : ''}
+                                    </span>
+                                </div>
+                                <div style={{ display: 'flex', gap: 16, fontSize: 11 }}>
+                                    {strat.greeks && (
+                                        <>
+                                            <span style={{ color: strat.greeks.theta * 100 >= 0 ? '#10b981' : '#ef4444' }}>
+                                                {'\u0398'} ${(strat.greeks.theta * 100).toFixed(0)}/d
+                                            </span>
+                                            <span style={{ color: 'var(--text-secondary)' }}>
+                                                {'\u0394'} {strat.greeks.delta.toFixed(2)}
+                                            </span>
+                                        </>
+                                    )}
+                                    {strat.risk && (
+                                        <>
+                                            <span style={{ color: '#10b981', fontSize: 11 }}>
+                                                Max +${strat.risk.maxProfit}
+                                            </span>
+                                            <span style={{ color: '#ef4444', fontSize: 11 }}>
+                                                Max -${strat.risk.maxLoss}
+                                            </span>
+                                        </>
+                                    )}
+                                </div>
+                            </div>
+                            {isExpanded && strat.legs.length > 0 && (
+                                <table className="data-table" style={{ marginTop: 0 }}>
+                                    <thead>
+                                        <tr><th>Symbol</th><th>Description</th><th>Qty</th><th>Avg Price</th><th>Mkt Value</th><th>Day P&L</th></tr>
+                                    </thead>
+                                    <tbody>
+                                        {strat.legs.map((p, i) => (
+                                            <tr key={i}>
+                                                <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>
+                                                    {p.symbol.length > 10 ? p.symbol.substring(0, 6).trim() : p.symbol}
+                                                </td>
+                                                <td style={{ fontSize: 11, color: 'var(--text-muted)', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                    {p.description}
+                                                </td>
+                                                <td style={{ fontSize: 12 }}>{p.quantity}</td>
+                                                <td style={{ fontSize: 12 }}>${p.avgPrice.toFixed(2)}</td>
+                                                <td style={{ fontSize: 12 }}>${p.marketValue.toLocaleString(undefined, { maximumFractionDigits: 0 })}</td>
+                                                <td className={p.dayPnl >= 0 ? 'stat-positive' : 'stat-negative'}>
+                                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 12 }}>
+                                                        {p.dayPnl >= 0 ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
+                                                        {fmtPnl(p.dayPnl, 2)}
+                                                    </span>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            )}
+                            {isExpanded && strat.risk?.breakevens?.length > 0 && (
+                                <div style={{ padding: '6px 14px 10px', fontSize: 11, color: 'var(--text-muted)' }}>
+                                    Breakevens: {strat.risk.breakevens.join(' / ')}
+                                </div>
+                            )}
+                        </div>
+                    );
+                })}
+
+                {/* Ungrouped positions */}
+                {ungroupedPositions.length > 0 && (
+                    <div className="card">
+                        <div className="card-header">
+                            <span className="card-title" style={{ fontSize: 12 }}>
+                                <Activity size={12} /> {strategyCards.length > 0 ? 'Ungrouped Positions' : 'All Positions'}
+                            </span>
+                        </div>
+                        <table className="data-table">
+                            <thead>
+                                <tr><th>Symbol</th><th>Description</th><th>Qty</th><th>Avg Price</th><th>Mkt Value</th><th>Day P&L</th></tr>
+                            </thead>
+                            <tbody>
+                                {ungroupedPositions.map((p, i) => (
+                                    <tr key={i}>
+                                        <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>
+                                            {p.symbol.length > 10 ? p.symbol.substring(0, 6).trim() : p.symbol}
+                                        </td>
+                                        <td style={{ fontSize: 11, color: 'var(--text-muted)', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                            {p.description}
+                                        </td>
+                                        <td style={{ fontSize: 12 }}>{p.quantity}</td>
+                                        <td style={{ fontSize: 12 }}>${p.avgPrice.toFixed(2)}</td>
+                                        <td style={{ fontSize: 12 }}>${p.marketValue.toLocaleString(undefined, { maximumFractionDigits: 0 })}</td>
+                                        <td className={p.dayPnl >= 0 ? 'stat-positive' : 'stat-negative'}>
+                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 12 }}>
+                                                {p.dayPnl >= 0 ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
+                                                {fmtPnl(p.dayPnl, 2)}
+                                                <span style={{ fontSize: 10, opacity: 0.7 }}>({p.dayPnlPct >= 0 ? '+' : ''}{p.dayPnlPct.toFixed(2)}%)</span>
+                                            </span>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+
+                {livePositions.length === 0 && (
+                    <div className="card">
+                        <p style={{ padding: 20, color: 'var(--text-muted)', textAlign: 'center', fontSize: 13 }}>No open positions</p>
+                    </div>
                 )}
             </div>
 
@@ -534,37 +711,80 @@ export default function DashboardPage() {
                 )}
             </div>
 
-            {/* ── ETF Quick Reference ────────────────────────────── */}
-            <div className="card">
-                <div className="card-header">
-                    <span className="card-title"><Zap size={13} /> Lowest-Cost Index ETFs</span>
-                    <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>static picks · AI recs coming soon</span>
+            {/* ── ETF Quick Reference — Card Grid ────────────────── */}
+            <div style={{ marginBottom: 'var(--space-lg)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 'var(--space-md)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <Zap size={14} style={{ color: 'var(--accent-primary)' }} />
+                        <span style={{ fontWeight: 600, fontSize: 14, color: 'var(--text-primary)' }}>Index ETF Picks</span>
+                        <span style={{ fontSize: 10, color: 'var(--text-muted)', marginLeft: 4 }}>static · AI recs coming soon</span>
+                    </div>
+                    <input
+                        disabled
+                        placeholder="Search & compare ETFs (coming soon)"
+                        style={{
+                            padding: '5px 12px', fontSize: 11, borderRadius: 'var(--radius-md)',
+                            border: '1px solid var(--border-subtle)', background: 'var(--bg-tertiary)',
+                            color: 'var(--text-muted)', width: 240, cursor: 'not-allowed',
+                        }}
+                    />
                 </div>
-                <table className="data-table">
-                    <thead>
-                        <tr><th>Index</th><th>ETF</th><th>Name</th><th>Exp. Ratio</th><th>Last</th><th>Day Chg</th></tr>
-                    </thead>
-                    <tbody>
-                        {ETF_PICKS.map(e => {
-                            const q = etfQuotes?.[e.symbol]?.quote || {};
-                            const chg = q.netChange || 0;
-                            return (
-                                <tr key={e.symbol}>
-                                    <td style={{ fontSize: 11, color: 'var(--text-muted)' }}>{e.category}</td>
-                                    <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>{e.symbol}</td>
-                                    <td style={{ fontSize: 11, color: 'var(--text-muted)', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                        {e.name}
-                                    </td>
-                                    <td style={{ fontSize: 12 }}>{e.er}</td>
-                                    <td style={{ fontSize: 12 }}>{q.lastPrice ? `$${q.lastPrice.toFixed(2)}` : '—'}</td>
-                                    <td className={chg >= 0 ? 'stat-positive' : 'stat-negative'} style={{ fontSize: 12 }}>
-                                        {q.netChange != null ? `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}` : '—'}
-                                    </td>
-                                </tr>
-                            );
-                        })}
-                    </tbody>
-                </table>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 'var(--space-md)' }}>
+                    {ETF_PICKS.map(e => {
+                        const q = etfQuotes?.[e.symbol]?.quote || {};
+                        const chg = q.netChange || 0;
+                        const chgPct = q.netPercentChangeInDouble || 0;
+                        return (
+                            <div key={e.symbol} className="card" style={{
+                                padding: '14px 16px', cursor: 'default',
+                                transition: 'border-color 0.2s',
+                            }}>
+                                {/* Header: symbol + category badge */}
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                                    <span style={{ fontWeight: 700, fontSize: 16, color: 'var(--text-primary)' }}>{e.symbol}</span>
+                                    <span style={{
+                                        fontSize: 9, padding: '2px 8px', borderRadius: 12,
+                                        background: 'var(--bg-tertiary)', color: 'var(--text-muted)',
+                                        fontWeight: 500, textTransform: 'uppercase', letterSpacing: 0.5,
+                                    }}>{e.category}</span>
+                                </div>
+                                {/* Name */}
+                                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 10, lineHeight: 1.3 }}>{e.name}</div>
+                                {/* Metrics row */}
+                                <div style={{ display: 'flex', gap: 12, marginBottom: 10 }}>
+                                    <div>
+                                        <div style={{ fontSize: 9, color: 'var(--text-muted)', marginBottom: 2 }}>Exp. Ratio</div>
+                                        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>{e.er}</div>
+                                    </div>
+                                    <div>
+                                        <div style={{ fontSize: 9, color: 'var(--text-muted)', marginBottom: 2 }}>Track. Error</div>
+                                        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>{e.trackingError}</div>
+                                    </div>
+                                    <div>
+                                        <div style={{ fontSize: 9, color: 'var(--text-muted)', marginBottom: 2 }}>AUM</div>
+                                        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>{e.aum}</div>
+                                    </div>
+                                </div>
+                                {/* Price + change */}
+                                <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, borderTop: '1px solid var(--border-subtle)', paddingTop: 8 }}>
+                                    <span style={{ fontSize: 18, fontWeight: 700, color: 'var(--text-primary)' }}>
+                                        {q.lastPrice ? `$${q.lastPrice.toFixed(2)}` : '—'}
+                                    </span>
+                                    {q.netChange != null && (
+                                        <span style={{
+                                            fontSize: 12, fontWeight: 500,
+                                            color: chg >= 0 ? '#10b981' : '#ef4444',
+                                            display: 'flex', alignItems: 'center', gap: 2,
+                                        }}>
+                                            {chg >= 0 ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
+                                            {chg >= 0 ? '+' : ''}{chg.toFixed(2)} ({chgPct >= 0 ? '+' : ''}{chgPct.toFixed(2)}%)
+                                        </span>
+                                    )}
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
             </div>
         </div>
     );
@@ -962,7 +1182,7 @@ function Speedometer({ score, label, color, title, subtitle, id = 'fg' }) {
 // ── MarketVitalsRow ────────────────────────────────────────────────────────
 
 function MarketVitalsRow({ vitals }) {
-    const { peRatio, divYield, currentPrice, sma200, premiumPct } = vitals;
+    const { peRatio, divYield, currentPrice, sma200, premiumPct, priceSource } = vitals;
 
     const premiumColor = premiumPct == null ? 'var(--text-muted)'
         : premiumPct > 0 ? '#10b981' : '#ef4444';
@@ -979,7 +1199,7 @@ function MarketVitalsRow({ vitals }) {
                     {peRatio != null ? `${peRatio}×` : '—'}
                 </div>
                 <div style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 4 }}>
-                    Trailing TTM · via SPY
+                    Trailing TTM · multpl.com
                 </div>
             </div>
 
@@ -992,7 +1212,7 @@ function MarketVitalsRow({ vitals }) {
                     {divYield != null ? `${divYield}%` : '—'}
                 </div>
                 <div style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 4 }}>
-                    Trailing 12-month · via SPY
+                    Trailing 12-month · multpl.com
                 </div>
             </div>
 
@@ -1006,7 +1226,7 @@ function MarketVitalsRow({ vitals }) {
                 </div>
                 <div style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 4 }}>
                     {currentPrice && sma200
-                        ? `SPX ${currentPrice.toLocaleString()} · 200d MA ${sma200.toLocaleString()}`
+                        ? `SPX ${currentPrice.toLocaleString()} ${priceSource === 'realtime' ? '(live)' : '(EOD)'} · 200d MA ${sma200.toLocaleString()}`
                         : '200-day simple moving average'}
                 </div>
             </div>
