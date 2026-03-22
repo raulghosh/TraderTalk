@@ -32,9 +32,11 @@ export default function PropertiesPanel() {
         [nodes, selectedNodeId],
     );
 
+    const panelStyle = { width: 240, minWidth: 240, background: 'var(--bg-secondary)', borderLeft: '1px solid var(--border-subtle)', overflowY: 'auto', padding: 16, flexShrink: 0 };
+
     if (!node) {
         return (
-            <div className="properties-panel">
+            <div className="properties-panel" style={panelStyle}>
                 <div className="properties-panel__empty">
                     <Settings2 size={28} style={{ color: 'var(--text-muted)', marginBottom: 8 }} />
                     <p>Select a node to view its properties</p>
@@ -48,7 +50,7 @@ export default function PropertiesPanel() {
     const data = node.data || {};
 
     return (
-        <div className="properties-panel">
+        <div className="properties-panel" style={panelStyle}>
             {/* Header */}
             <div className="properties-panel__header">
                 <Icon size={16} style={{ color: meta.color, flexShrink: 0 }} />

@@ -1,7 +1,8 @@
 'use client';
 import { useLayout } from '@/context/LayoutProvider';
 import { useChat } from '@/context/ChatProvider';
-import { Children, cloneElement, isValidElement } from 'react';
+import { usePathname } from 'next/navigation';
+import { Children } from 'react';
 
 /**
  * LayoutShell reads sidebar width and chat panel state from context
@@ -9,16 +10,26 @@ import { Children, cloneElement, isValidElement } from 'react';
  *
  * Expected children order: <Sidebar />, <Topbar />, {page}, <ChatPanel />
  */
+
+// Pages that need a full-height, zero-padding canvas layout
+const FULL_HEIGHT_PATHS = ['/strategy-lab'];
+
 export default function LayoutShell({ children }) {
     const { effectiveSidebarWidth } = useLayout();
     const { isPanelOpen } = useChat();
+    const pathname = usePathname();
 
     const childArray = Children.toArray(children);
-    // children[0] = Sidebar, children[1] = Topbar, children[2] = page, children[3] = ChatPanel
-    const sidebar = childArray[0];
-    const topbar  = childArray[1];
-    const page    = childArray[2];
+    const sidebar   = childArray[0];
+    const topbar    = childArray[1];
+    const page      = childArray[2];
     const chatPanel = childArray[3];
+
+    const isFullHeight = FULL_HEIGHT_PATHS.some((p) => pathname?.startsWith(p));
+
+    const mainContentStyle = isFullHeight
+        ? { padding: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }
+        : {};
 
     return (
         <div className="app-layout">
@@ -31,7 +42,7 @@ export default function LayoutShell({ children }) {
                 }}
             >
                 {topbar}
-                <main className="main-content">
+                <main className="main-content" style={mainContentStyle}>
                     {page}
                 </main>
             </div>

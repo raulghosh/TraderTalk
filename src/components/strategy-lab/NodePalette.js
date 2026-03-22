@@ -62,7 +62,7 @@ export default function NodePalette() {
     }, []);
 
     return (
-        <div className="node-palette">
+        <div className="node-palette" style={{ width: 210, minWidth: 210, background: 'var(--bg-secondary)', borderRight: '1px solid var(--border-subtle)', overflowY: 'auto', flexShrink: 0 }}>
             <div className="node-palette__title">Nodes</div>
             {PALETTE.map((group) => (
                 <div key={group.category} className="node-palette__group">

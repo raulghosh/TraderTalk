@@ -129,10 +129,18 @@ function StrategyLabInner() {
     );
 
     return (
-        <div className="strategy-lab" onKeyDown={onKeyDown} tabIndex={0}>
+        <div
+            className="strategy-lab"
+            onKeyDown={onKeyDown}
+            tabIndex={0}
+            style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden', outline: 'none' }}
+        >
             {/* ── Top toolbar ────────────────────────────────────── */}
-            <div className="strategy-lab__toolbar">
-                <div className="strategy-lab__toolbar-left">
+            <div
+                className="strategy-lab__toolbar"
+                style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '8px 16px', background: 'var(--bg-secondary)', borderBottom: '1px solid var(--border-subtle)', flexShrink: 0 }}
+            >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <input
                         className="strategy-lab__name-input"
                         value={workflowMeta.name}
@@ -140,39 +148,25 @@ function StrategyLabInner() {
                         placeholder="Strategy name…"
                     />
                 </div>
-                <div className="strategy-lab__toolbar-center">
-                    <button
-                        className="strategy-lab__btn"
-                        onClick={undo}
-                        disabled={undoStack.length === 0}
-                        title="Undo (⌘Z)"
-                    >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <button className="strategy-lab__btn" onClick={undo} disabled={undoStack.length === 0} title="Undo (⌘Z)">
                         <Undo2 size={15} /> Undo
                     </button>
-                    <button
-                        className="strategy-lab__btn"
-                        onClick={redo}
-                        disabled={redoStack.length === 0}
-                        title="Redo (⌘⇧Z)"
-                    >
+                    <button className="strategy-lab__btn" onClick={redo} disabled={redoStack.length === 0} title="Redo (⌘⇧Z)">
                         <Redo2 size={15} /> Redo
                     </button>
-                    <div className="strategy-lab__divider" />
+                    <div style={{ width: 1, height: 20, background: 'var(--border-subtle)' }} />
                     <button className="strategy-lab__btn" onClick={handleSave} title="Save workflow">
                         <Save size={15} /> Save
                     </button>
-                    <button
-                        className="strategy-lab__btn"
-                        onClick={() => setShowCodePreview(!showCodePreview)}
-                        title="Toggle code preview"
-                    >
+                    <button className="strategy-lab__btn" onClick={() => setShowCodePreview(!showCodePreview)} title="Toggle code preview">
                         <FileCode size={15} /> Code
                     </button>
                     <button className="strategy-lab__btn strategy-lab__btn--danger" onClick={resetWorkflow} title="Clear canvas">
                         <Trash2 size={15} /> Clear
                     </button>
                 </div>
-                <div className="strategy-lab__toolbar-right">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <button
                         className="strategy-lab__btn strategy-lab__btn--primary"
                         onClick={handleRunBacktest}
@@ -186,20 +180,27 @@ function StrategyLabInner() {
 
             {/* ── Validation errors ──────────────────────────────── */}
             {validationErrors.length > 0 && (
-                <div className="strategy-lab__errors">
+                <div style={{ padding: '8px 16px', background: 'var(--red-dim)', borderBottom: '1px solid var(--red)', flexShrink: 0 }}>
                     {validationErrors.map((err, i) => (
-                        <div key={i} className="strategy-lab__error">{err}</div>
+                        <div key={i} style={{ fontSize: 12, color: 'var(--red)' }}>{err}</div>
                     ))}
                 </div>
             )}
 
             {/* ── Main layout: palette | canvas | properties ────── */}
-            <div className="strategy-lab__body">
+            <div
+                className="strategy-lab__body"
+                style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden', position: 'relative' }}
+            >
                 {/* Left: Node palette */}
                 <NodePalette />
 
                 {/* Center: ReactFlow canvas */}
-                <div className="strategy-lab__canvas" ref={reactFlowWrapper} style={{ width: '100%', height: '100%' }}>
+                <div
+                    className="strategy-lab__canvas"
+                    ref={reactFlowWrapper}
+                    style={{ flex: 1, position: 'relative', minWidth: 0, minHeight: 0, overflow: 'hidden' }}
+                >
                     <ReactFlow
                         style={{ width: '100%', height: '100%' }}
                         nodes={nodes}
