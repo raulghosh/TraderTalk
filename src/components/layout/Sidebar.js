@@ -5,7 +5,7 @@ import { useState, useCallback, useRef } from 'react';
 import {
     LayoutDashboard, MessageSquare, BookOpen, Plug,
     Plus, ChevronDown, ChevronLeft, ChevronRight,
-    FolderOpen, Star, BarChart2, Bell, Wallet, User
+    FolderOpen, Star, BarChart2, Bell, Wallet, User, FlaskConical
 } from 'lucide-react';
 import { useWorkspace } from '@/context/WorkspaceProvider';
 import { useLayout } from '@/context/LayoutProvider';
@@ -16,6 +16,7 @@ const navItems = [
     { label: 'Trade Journal', href: '/positions',              icon: BookOpen,         section: 'main' },
     { label: 'Watchlist',     href: '/watchlist',              icon: Star,             section: 'main' },
     { label: 'Charts',        href: '/charts',                 icon: BarChart2,        section: 'main' },
+    { label: 'Strategy Lab',  href: '/strategy-lab',           icon: FlaskConical,     section: 'main' },
     { label: 'Alerts',        href: '/alerts',                 icon: Bell,             section: 'main' },
     { label: 'Banking',       href: '/banking',                icon: Wallet,           section: 'main' },
     { label: 'Ask Plasma',    href: '/chat',                   icon: MessageSquare,    section: 'main', isChatToggle: true },
