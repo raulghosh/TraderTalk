@@ -8,7 +8,7 @@ import { Children } from 'react';
  * LayoutShell reads sidebar width and chat panel state from context
  * and applies dynamic margins to the main wrapper.
  *
- * Expected children order: <Sidebar />, <Topbar />, {page}, <ChatPanel />
+ * Expected children order: <Sidebar />, <Topbar />, {page}, <ChatPanel />, [...rest]
  */
 
 // Pages that need a full-height, zero-padding canvas layout
@@ -24,12 +24,13 @@ export default function LayoutShell({ children }) {
     const topbar    = childArray[1];
     const page      = childArray[2];
     const chatPanel = childArray[3];
+    const rest      = childArray.slice(4); // AlertNotifications, etc.
 
     const isFullHeight = FULL_HEIGHT_PATHS.some((p) => pathname?.startsWith(p));
 
-    const mainContentStyle = isFullHeight
-        ? { padding: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }
-        : {};
+    const mainContentClass = isFullHeight
+        ? 'main-content main-content--full'
+        : 'main-content';
 
     return (
         <div className="app-layout">
@@ -42,11 +43,12 @@ export default function LayoutShell({ children }) {
                 }}
             >
                 {topbar}
-                <main className="main-content" style={mainContentStyle}>
+                <main className={mainContentClass}>
                     {page}
                 </main>
             </div>
             {chatPanel}
+            {rest}
         </div>
     );
 }

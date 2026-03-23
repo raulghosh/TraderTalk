@@ -1,5 +1,6 @@
 'use client';
 import { createContext, useContext, useReducer, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 
 const ChatContext = createContext();
 
@@ -30,6 +31,7 @@ function chatReducer(state, action) {
 }
 
 export function ChatProvider({ children }) {
+    const router = useRouter();
     const [state, dispatch] = useReducer(chatReducer, initialState);
     const [liveContext, setLiveContext] = useState(null);
     const [richContext, setRichContext] = useState(null);
@@ -171,7 +173,7 @@ export function ChatProvider({ children }) {
             const data = await res.json();
             responseText = data.response;
             if (data.action?.type === 'chart' && data.action?.url) {
-                window.open(data.action.url, '_blank');
+                router.push(data.action.url);
             }
             if (data.action?.type === 'watchlist' || data.action?.added || data.action?.removed) {
                 window.dispatchEvent(new CustomEvent('watchlist-updated'));

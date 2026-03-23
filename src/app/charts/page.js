@@ -37,6 +37,15 @@ function ChartsInner() {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
 
+    // Sync symbol from URL search params when navigated to via router.push
+    useEffect(() => {
+        const urlSymbol = searchParams.get('symbol');
+        if (urlSymbol && urlSymbol !== symbol) {
+            setSymbol(urlSymbol);
+            setSymbolInput(urlSymbol);
+        }
+    }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
+
     const fetchCandles = useCallback(async (sym, tf) => {
         setLoading(true); setError(null);
         try {

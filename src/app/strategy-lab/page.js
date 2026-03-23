@@ -133,7 +133,7 @@ function StrategyLabInner() {
             className="strategy-lab"
             onKeyDown={onKeyDown}
             tabIndex={0}
-            style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden', outline: 'none' }}
+            style={{ display: 'flex', flexDirection: 'column', flex: 1, height: '100%', minHeight: 0, overflow: 'hidden', outline: 'none' }}
         >
             {/* ── Top toolbar ────────────────────────────────────── */}
             <div
@@ -190,7 +190,7 @@ function StrategyLabInner() {
             {/* ── Main layout: palette | canvas | properties ────── */}
             <div
                 className="strategy-lab__body"
-                style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden', position: 'relative' }}
+                style={{ display: 'flex', flex: 1, height: '100%', minHeight: 0, overflow: 'hidden', position: 'relative' }}
             >
                 {/* Left: Node palette */}
                 <NodePalette />
