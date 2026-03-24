@@ -27,10 +27,16 @@ export function formatTools(toolDefs) {
  * @param {string}   model
  * @returns {{ text: string, action: object|null }}
  */
-export async function chat({ apiKey, systemPrompt, userMessage, toolDefs, executeTool, tradeContext, model = 'gemini-2.5-flash' }) {
+export async function chat({ apiKey, systemPrompt, userMessage, history = [], toolDefs, executeTool, tradeContext, model = 'gemini-2.5-flash' }) {
     const url      = `${GEMINI_BASE}/${model}:generateContent?key=${apiKey}`;
     const tools    = formatTools(toolDefs);
-    const contents = [{ role: 'user', parts: [{ text: userMessage }] }];
+
+    // Convert conversation history to Gemini format (assistant → 'model')
+    const historyContents = history.map(m => ({
+        role:  m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: m.content }],
+    }));
+    const contents = [...historyContents, { role: 'user', parts: [{ text: userMessage }] }];
 
     let actionResult = null;
     let finalText    = '';

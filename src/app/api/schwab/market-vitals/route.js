@@ -26,6 +26,37 @@ let _cache = null;
 let _cacheTs = 0;
 const TTL = 30 * 60 * 1000;
 
+// ── stooq.com VIX fallback ────────────────────────────────────────────────
+
+/**
+ * Fetch VIX (and approximate VVIX via ^vvix) from stooq.com CSV endpoint.
+ * Used as a free fallback when Schwab is not authenticated.
+ * stooq returns: Date,Open,High,Low,Close,Volume
+ */
+async function fetchStooqVix() {
+    const fetcher = async (symbol) => {
+        try {
+            const res = await fetch(
+                `https://stooq.com/q/l/?s=${encodeURIComponent(symbol)}&f=sd2t2ohlcv&h&e=csv`,
+                { headers: { 'User-Agent': 'Mozilla/5.0' } }
+            );
+            if (!res.ok) return null;
+            const csv  = await res.text();
+            const rows = csv.trim().split('\n');
+            if (rows.length < 2) return null;
+            const cols = rows[1].split(',');
+            const close = parseFloat(cols[4]);
+            return isNaN(close) ? null : Math.round(close * 100) / 100;
+        } catch { return null; }
+    };
+
+    const [vix, vvix] = await Promise.all([
+        fetcher('^vix'),
+        fetcher('^vvix'),
+    ]);
+    return { vix, vvix };   // SKEW not available on stooq
+}
+
 // ── multpl.com helpers ────────────────────────────────────────────────────
 
 const MULTPL_HEADERS = {
@@ -124,7 +155,7 @@ export async function GET() {
         console.warn('[MarketVitals] Schwab price history failed:', histData.reason?.message);
     }
 
-    // ── VIX / VVIX / SKEW (Schwab quotes) ───────────────────────────────
+    // ── VIX / VVIX / SKEW (Schwab quotes, stooq fallback) ───────────────
     let vix  = null;
     let vvix = null;
     let skew = null;
@@ -139,7 +170,18 @@ export async function GET() {
         vvix = extract('$VVIX.X');
         skew = extract('$SKEW.X');
     } else {
-        console.warn('[MarketVitals] Vol quotes failed:', volQuoteResult.reason?.message);
+        console.warn('[MarketVitals] Vol quotes failed (Schwab):', volQuoteResult.reason?.message);
+    }
+
+    // Fallback: fetch VIX + VVIX from stooq.com if Schwab didn't deliver
+    if (vix == null || vvix == null) {
+        try {
+            const stooq = await fetchStooqVix();
+            if (vix  == null && stooq.vix  != null) vix  = stooq.vix;
+            if (vvix == null && stooq.vvix != null) vvix = stooq.vvix;
+        } catch (e) {
+            console.warn('[MarketVitals] stooq VIX fallback failed:', e.message);
+        }
     }
 
     // Use live price when available, fall back to EOD candle close

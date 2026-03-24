@@ -154,12 +154,19 @@ export function ChatProvider({ children }) {
 
         let responseText;
 
+        // Build conversation history from existing messages (exclude welcome msg, keep last 20 turns)
+        const history = state.messages
+            .filter(m => m.role === 'user' || m.role === 'assistant')
+            .slice(-20)
+            .map(m => ({ role: m.role, content: m.content }));
+
         try {
             const res = await fetch('/api/chat', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     message:      text,
+                    history,
                     tradeContext: richContext || liveContext || {},
                     provider:     selectedProvider,
                     model:        selectedModel,

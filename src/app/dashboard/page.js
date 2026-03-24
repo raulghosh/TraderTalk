@@ -382,9 +382,7 @@ export default function DashboardPage() {
             </div>
 
             {/* ── Row 2b: Volatility Indicators ──────────────────────── */}
-            {marketVitals && (marketVitals.vix != null || marketVitals.vvix != null) && (
-                <VolatilityRow vitals={marketVitals} />
-            )}
+            <VolatilityRow vitals={marketVitals || {}} />
 
             {/* ── Row 2c: Market Vitals ──────────────────────────────── */}
             {marketVitals && <MarketVitalsRow vitals={marketVitals} />}
@@ -1130,7 +1128,7 @@ function VolatilityRow({ vitals }) {
                     {skew != null ? skew.toFixed(2) : '—'}
                 </div>
                 <div style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 4 }}>
-                    Tail-risk premium · normal range 100–150
+                    {skew != null ? 'Tail-risk premium · normal range 100–150' : 'Requires Schwab connection'}
                 </div>
             </div>
         </div>

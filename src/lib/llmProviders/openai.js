@@ -16,10 +16,14 @@ export function formatTools(toolDefs) {
     }));
 }
 
-export async function chat({ apiKey, systemPrompt, userMessage, toolDefs, executeTool, tradeContext, model = 'gpt-4o' }) {
-    const tools    = formatTools(toolDefs);
+export async function chat({ apiKey, systemPrompt, userMessage, history = [], toolDefs, executeTool, tradeContext, model = 'gpt-4o' }) {
+    const tools = formatTools(toolDefs);
+
+    // Convert conversation history to OpenAI format
+    const historyMessages = history.map(m => ({ role: m.role, content: m.content }));
     const messages = [
         { role: 'system', content: systemPrompt },
+        ...historyMessages,
         { role: 'user',   content: userMessage  },
     ];
 

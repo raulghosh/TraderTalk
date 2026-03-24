@@ -14,9 +14,12 @@ export function formatTools(toolDefs) {
     }));
 }
 
-export async function chat({ apiKey, systemPrompt, userMessage, toolDefs, executeTool, tradeContext, model = 'claude-sonnet-4-20250514' }) {
-    const tools    = formatTools(toolDefs);
-    const messages = [{ role: 'user', content: userMessage }];
+export async function chat({ apiKey, systemPrompt, userMessage, history = [], toolDefs, executeTool, tradeContext, model = 'claude-sonnet-4-20250514' }) {
+    const tools = formatTools(toolDefs);
+
+    // Convert conversation history to Anthropic format
+    const historyMessages = history.map(m => ({ role: m.role, content: m.content }));
+    const messages = [...historyMessages, { role: 'user', content: userMessage }];
 
     let actionResult = null;
     let finalText    = '';

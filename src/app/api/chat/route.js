@@ -24,7 +24,7 @@ const DEFAULT_MODELS = {
  */
 export async function POST(request) {
     try {
-        const { message, tradeContext, provider = 'gemini', model } = await request.json();
+        const { message, history = [], tradeContext, provider = 'gemini', model } = await request.json();
 
         if (!message) {
             return NextResponse.json({ error: 'message is required' }, { status: 400 });
@@ -50,6 +50,7 @@ export async function POST(request) {
             apiKey,
             systemPrompt,
             userMessage:  message,
+            history,
             toolDefs:     TOOL_DEFINITIONS,
             executeTool,
             tradeContext,
