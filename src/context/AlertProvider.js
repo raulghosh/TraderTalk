@@ -14,7 +14,10 @@ export function AlertProvider({ children }) {
         } catch {}
     }, []);
 
-    // Poll for triggered alerts every 30s
+    // Track which economic event thresholds have already been alerted
+    const [alertedThresholds, setAlertedThresholds] = useState(new Set());
+
+    // Poll for triggered price alerts every 30s
     useEffect(() => {
         loadAlerts();
         const interval = setInterval(async () => {
@@ -31,6 +34,56 @@ export function AlertProvider({ children }) {
         }, 30_000);
         return () => clearInterval(interval);
     }, [loadAlerts]);
+
+    // Poll for economic event alerts every 60s
+    useEffect(() => {
+        async function checkEconomicEvents() {
+            try {
+                const res = await fetch('/api/alerts/economic-events');
+                if (!res.ok) return;
+                const data = await res.json();
+                if (!data.events?.length) return;
+
+                for (const evt of data.events) {
+                    // Check each threshold (30, 15, 5 min) and fire once
+                    for (const threshold of [30, 15, 5]) {
+                        const key = `${evt.event}-${threshold}`;
+                        const isActive = threshold === 30 ? evt.alert30
+                            : threshold === 15 ? evt.alert15
+                            : evt.alert5;
+
+                        if (isActive && !alertedThresholds.has(key)) {
+                            setAlertedThresholds(prev => new Set([...prev, key]));
+                            setTriggered(prev => [...prev, {
+                                id: `econ-${key}-${Date.now()}`,
+                                type: 'economic_event',
+                                symbol: evt.event,
+                                message: `⏰ ${evt.name} in ${evt.minutesUntil} min (${evt.time})`,
+                                triggeredAt: new Date().toISOString(),
+                            }]);
+                        }
+                    }
+
+                    // "Happening now" alert
+                    const hapKey = `${evt.event}-now`;
+                    if (evt.happening && !alertedThresholds.has(hapKey)) {
+                        setAlertedThresholds(prev => new Set([...prev, hapKey]));
+                        setTriggered(prev => [...prev, {
+                            id: `econ-${hapKey}-${Date.now()}`,
+                            type: 'economic_event',
+                            symbol: evt.event,
+                            message: `🔴 ${evt.name} is being released NOW`,
+                            triggeredAt: new Date().toISOString(),
+                        }]);
+                    }
+                }
+            } catch {}
+        }
+
+        checkEconomicEvents();
+        const interval = setInterval(checkEconomicEvents, 60_000);
+        return () => clearInterval(interval);
+    }, [alertedThresholds]);
 
     const createAlert = useCallback(async (data) => {
         const res = await fetch('/api/alerts', {

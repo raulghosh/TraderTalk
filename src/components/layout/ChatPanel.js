@@ -2,6 +2,8 @@
 import { useState, useRef, useEffect } from 'react';
 import { Send, Sparkles, X, RotateCcw, User, ChevronDown } from 'lucide-react';
 import { useChat } from '@/context/ChatProvider';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 
 const quickHints = [
     'Show my positions',
@@ -127,18 +129,11 @@ export default function ChatPanel() {
                             }}>
                                 {msg.role === 'assistant' ? <Sparkles size={13} /> : <User size={13} />}
                             </div>
-                            <div style={{
-                                background: msg.role === 'user' ? 'var(--accent-primary)' : 'var(--bg-tertiary)',
-                                color: msg.role === 'user' ? 'white' : 'var(--text-primary)',
-                                padding: '8px 12px',
-                                borderRadius: 12,
-                                fontSize: 13,
-                                lineHeight: 1.5,
-                                maxWidth: '80%',
-                                whiteSpace: 'pre-wrap',
-                                wordBreak: 'break-word',
-                            }}>
-                                {msg.content}
+                            <div className={msg.role === 'assistant' ? 'chat-msg chat-msg--assistant' : 'chat-msg chat-msg--user'}>
+                                {msg.role === 'assistant'
+                                    ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                                    : msg.content
+                                }
                             </div>
                         </div>
                     ))}

@@ -10,6 +10,7 @@
 import { schwabFetch } from './schwabServer.js';
 import { addToWatchlist, removeFromWatchlist, getWatchlist } from './watchlistStore.js';
 import { createAlert } from './alertStore.js';
+import { enrichTimestamp, enrichEventCalendar } from './metadataEnricher.js';
 
 // ── Tool definitions (sent to Gemini as function declarations) ─────────
 
@@ -158,6 +159,16 @@ export const TOOL_DEFINITIONS = [
             required: ['symbol', 'condition', 'targetPrice'],
         },
     },
+    {
+        name: 'get_economic_calendar',
+        description: 'Get economic events and earnings calendar for a given date. Returns tier-1 macro events (FOMC, CPI, NFP, PCE), options expiration dates, and earnings for the user\'s open positions. If no date is provided, defaults to today. Use this when the user asks about upcoming events, economic calendar, what\'s happening today, or earnings.',
+        parameters: {
+            type: 'object',
+            properties: {
+                date: { type: 'string', description: 'Date in YYYY-MM-DD format. Defaults to today if omitted.' },
+            },
+        },
+    },
 ];
 
 // ── Tool execution ─────────────────────────────────────────────────────
@@ -178,6 +189,8 @@ export async function executeTool(name, params, context = {}) {
             return manageWatchlist(params);
         case 'create_alert':
             return createAlertTool(params);
+        case 'get_economic_calendar':
+            return getEconomicCalendar(params, context);
         default:
             return { error: `Unknown tool: ${name}` };
     }
@@ -836,4 +849,71 @@ function manageWatchlist(params) {
         default:
             return { error: `Unknown action: ${params.action}` };
     }
+}
+
+// ── get_economic_calendar ─────────────────────────────────────────────
+
+// Tier-1 event release times (Eastern Time)
+const EVENT_TIMES = {
+    CPI:  '08:30 ET',
+    NFP:  '08:30 ET',
+    PCE:  '08:30 ET',
+    FOMC: '14:00 ET (decision), 14:30 ET (press conference)',
+};
+
+function getEconomicCalendar(params, context) {
+    const today   = new Date();
+    const dateStr = params.date || today.toISOString().split('T')[0];
+
+    const cal       = enrichEventCalendar(dateStr);
+    const timestamp = enrichTimestamp(dateStr);
+
+    // Build detailed events list with times
+    const events = [];
+
+    if (cal.isFomcDay)  events.push({ name: 'FOMC Rate Decision',    time: EVENT_TIMES.FOMC, tier: 1, impact: 'Very High — rates, forward guidance' });
+    if (cal.isCpiDay)   events.push({ name: 'CPI Report',            time: EVENT_TIMES.CPI,  tier: 1, impact: 'High — inflation gauge, Fed policy signal' });
+    if (cal.isNfpDay)   events.push({ name: 'Non-Farm Payrolls',     time: EVENT_TIMES.NFP,  tier: 1, impact: 'High — labor market, Fed reaction function' });
+    if (cal.isPceDay)   events.push({ name: 'PCE Price Index',       time: EVENT_TIMES.PCE,  tier: 1, impact: 'High — Fed\'s preferred inflation measure' });
+
+    // Options-related events
+    if (timestamp.isMonthlyOpex)  events.push({ name: 'Monthly Options Expiration', time: 'Market close',   tier: 2, impact: 'Elevated — pin risk, gamma exposure' });
+    if (timestamp.isWeeklyOpex)   events.push({ name: 'Weekly Options Expiration',  time: 'Market close',   tier: 3, impact: 'Moderate — 0DTE flows, gamma scalping' });
+    if (timestamp.isVixExpiry)    events.push({ name: 'VIX Futures Expiration',     time: '08:00 ET',       tier: 2, impact: 'Elevated — VIX settlement, term structure reset' });
+    if (timestamp.quadWitching)   events.push({ name: 'Quad Witching',              time: 'Market close',   tier: 1, impact: 'Very High — massive volume, rebalancing flows' });
+
+    // FOMC proximity
+    let fomcNote = null;
+    if (cal.fomcProximity != null && cal.fomcProximity > 0 && cal.fomcProximity <= 3) {
+        fomcNote = `FOMC meeting in ${cal.fomcProximity} day${cal.fomcProximity > 1 ? 's' : ''} — vol compression likely before, expansion after`;
+    }
+
+    // Earnings for open positions (context.positions from tradeContext)
+    const earningsForPositions = [];
+    const positions = context?.positions || context?.openPositions || [];
+    const positionSymbols = [...new Set(positions.map(p => p.underlyingSymbol || p.underlying || p.symbol).filter(Boolean))];
+
+    if (timestamp.earningsSeason && positionSymbols.length > 0) {
+        earningsForPositions.push({
+            note: `Earnings season is active. You hold positions in: ${positionSymbols.join(', ')}. Check individual earnings dates with your broker.`,
+            symbols: positionSymbols,
+        });
+    }
+
+    return {
+        date: dateStr,
+        dayOfWeek: timestamp.dayOfWeek,
+        events,
+        hasHighImpactEvent: cal.hasHighImpactEvent || timestamp.quadWitching,
+        fomcNote,
+        optionsContext: {
+            daysToMonthlyOpex: timestamp.daysToMonthlyOpex,
+            daysToWeeklyOpex:  timestamp.daysToWeeklyOpex,
+            daysToVixExpiry:   timestamp.daysToVixExpiry,
+            isMonthEnd:        timestamp.isMonthEnd,
+            isQuarterEnd:      timestamp.isQuarterEnd,
+        },
+        earningsSeason: timestamp.earningsSeason,
+        earningsForPositions,
+    };
 }

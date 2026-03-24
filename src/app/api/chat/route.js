@@ -46,7 +46,7 @@ export async function POST(request) {
         const selectedModel = model || DEFAULT_MODELS[provider];
         const systemPrompt  = await buildSystemPrompt(tradeContext);
 
-        const { text, action } = await providerModule.chat({
+        let { text, action } = await providerModule.chat({
             apiKey,
             systemPrompt,
             userMessage:  message,
@@ -56,11 +56,33 @@ export async function POST(request) {
             model:        selectedModel,
         });
 
+        // Server-side guardrail: scan for unsolicited trade recommendations
+        text = applyGuardrails(text);
+
         return NextResponse.json({ response: text, action });
     } catch (err) {
         console.error('[Chat API] Error:', err);
         return NextResponse.json({ error: err.message }, { status: 500 });
     }
+}
+
+// ── Guardrails: filter unsolicited trade recommendations ──────────────
+
+const RECOMMENDATION_PATTERNS = [
+    /\byou should (buy|sell|open|close|enter|short)\b/i,
+    /\bI recommend (buying|selling|opening|shorting|entering)\b/i,
+    /\bI suggest (buying|selling|opening|shorting|entering)\b/i,
+    /\bmy recommendation is to (buy|sell|open)\b/i,
+    /\btrade idea[:\s]/i,
+    /\btrade recommendation[:\s]/i,
+];
+
+function applyGuardrails(text) {
+    const hasRecommendation = RECOMMENDATION_PATTERNS.some(p => p.test(text));
+    if (hasRecommendation) {
+        return `⚠️ *Disclaimer: The following contains analytical observations, not trade recommendations. Always conduct your own analysis before executing trades.*\n\n${text}`;
+    }
+    return text;
 }
 
 async function buildSystemPrompt(tradeContext) {
@@ -98,7 +120,15 @@ ${optPositions.map(p => {
     return `- ${p.isShort ? 'SHORT' : 'LONG'} ${Math.abs(p.qty)}x ${p.symbol} (${p.underlying}) — ${greekStr || 'Greeks pending'} — MV: $${p.marketValue?.toFixed(2)}`;
 }).join('\n')}` : '';
 
-    return `You are an expert options trading assistant with access to the user's live Schwab brokerage data including Greeks and risk metrics.
+    return `You are an expert options trading analyst with access to the user's live Schwab brokerage data including Greeks and risk metrics.
+
+## CRITICAL GUARDRAILS — YOU MUST FOLLOW THESE
+1. NEVER generate unsolicited trade recommendations or trade ideas. Do not say "you should buy/sell X" or "I recommend opening a position in X".
+2. The ONLY exception: if the user explicitly asks about managing risk on their EXISTING positions, you may suggest hedging approaches. Frame these as:
+   "I cannot recommend specific trades, but some ways to hedge or offset this risk include..."
+3. When the build_trade tool returns results, always include: "⚠️ This trade structure is for analysis purposes only — not a recommendation."
+4. You may freely: analyze positions, calculate Greeks, show chains, explain strategies, run backtests, create alerts, show economic calendars.
+5. If the user asks "what should I trade?" or similar, redirect to analysis: "I can't recommend trades, but I can analyze your current risk, show the options chain, or help you explore hedging strategies for your existing positions."
 
 ${context.schemaDoc || ''}
 
@@ -123,11 +153,21 @@ ${JSON.stringify(context.recentTrades, null, 2)}
 - analyze_options_chain: Analyze options chain (vol surface, skew, max pain, put/call ratio)
 - manage_watchlist: Add/remove symbols from the watchlist
 - create_alert: Create a price or condition alert for a symbol
+- get_economic_calendar: Get economic events, OpEx dates, and earnings for today or a specific date
 
 Use tools whenever live data or computation would help. When asked about risk/Greeks, ALWAYS use calculate_greeks with scope="portfolio".
 When the user asks to "alert me when X" or "notify me if Y", ALWAYS use create_alert.
+When the user asks about today's economic events, earnings calendar, or key dates, use get_economic_calendar.
 
 IMPORTANT — Symbol formats: Indices MUST use $ prefix: $SPX, $NDX, $RUT, $VIX.
+
+## Response Formatting Rules
+- When displaying positions, Greeks, P&L, trade legs, options data, or any list of items with multiple attributes, ALWAYS format as a **markdown table** using | column | header | syntax.
+- Use short column headers. Right-align numeric values where possible.
+- For P&L values: prefix positive with + and negative with -.
+- Keep text responses concise. Lead with the data table, then add 1-2 lines of interpretation below.
+- Use **bold** for key numbers in narrative text.
+- Use bullet points for summaries, not numbered lists.
 
 Translate chart requests:
 - "hourly" -> frequencyType: minute, frequency: 60

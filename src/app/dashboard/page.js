@@ -6,7 +6,7 @@ import {
     BarChart2, Lock, Unlock, Target, RefreshCw, AlertTriangle,
     Calendar, Waves, Gauge, ChevronDown, ChevronRight, Layers, Shield,
 } from 'lucide-react';
-import { computeRealizedPnl, computeUnrealizedPnl, computeDailyRealizedPnl, filterYtd } from '@/lib/pnlUtils';
+import { computeRealizedPnl, computeUnrealizedPnl, filterYtd } from '@/lib/pnlUtils';
 import { fearGreedColor } from '@/lib/fearGreed';
 import { parseOptionSymbol, aggregateGreeks, strategyRiskSummary } from '@/lib/optionUtils';
 
@@ -49,10 +49,7 @@ export default function DashboardPage() {
     const [strategies,   setStrategies]   = useState([]);
     const [expandedStrats, setExpandedStrats] = useState(new Set());
 
-    const mtmChartRef  = useRef(null);
-    const cumChartRef  = useRef(null);
-    const mtmChart     = useRef(null);
-    const cumChart     = useRef(null);
+    // (MTM + Cumulative P&L charts removed — focus on options analytics)
 
     // ── sync trades ───────────────────────────────────────────────────
     async function syncTrades() {
@@ -291,82 +288,7 @@ export default function DashboardPage() {
     const optionsFuturesPnl = realized.options + realized.futures + unrealized.options + unrealized.futures;
     const stocksPnl         = realized.equity  + unrealized.equity;
 
-    // ── daily MTM data (FIFO-matched realized P&L per day) ───────────
-    const dailyData = useMemo(() => computeDailyRealizedPnl(txForPnl), [txForPnl]);
-
-    // ── MTM chart ─────────────────────────────────────────────────────
-    useEffect(() => {
-        if (!mtmChartRef.current || dailyData.length === 0) return;
-        let cleanup = () => {};
-        import('lightweight-charts').then(({ createChart, HistogramSeries }) => {
-            if (mtmChart.current || !mtmChartRef.current) return;
-            const chart = createChart(mtmChartRef.current, {
-                width:  mtmChartRef.current.clientWidth || 600,
-                height: 150,
-                layout: { background: { type: 'solid', color: 'transparent' }, textColor: 'rgba(255,255,255,0.45)', fontSize: 10 },
-                grid:   { vertLines: { color: 'rgba(255,255,255,0.03)' }, horzLines: { color: 'rgba(255,255,255,0.03)' } },
-                rightPriceScale: { borderColor: 'rgba(255,255,255,0.08)' },
-                timeScale:       { borderColor: 'rgba(255,255,255,0.08)' },
-                crosshair: { vertLine: { color: 'rgba(99,102,241,0.3)' }, horzLine: { color: 'rgba(99,102,241,0.3)' } },
-            });
-
-            const series = chart.addSeries(HistogramSeries, {
-                priceFormat: { type: 'price', precision: 0, minMove: 1 },
-            });
-            series.setData(dailyData.map(d => ({
-                time:  d.date,
-                value: d.pnl,
-                color: d.pnl >= 0 ? 'rgba(16,185,129,0.75)' : 'rgba(239,68,68,0.75)',
-            })));
-            chart.timeScale().fitContent();
-            mtmChart.current = chart;
-
-            const obs = new ResizeObserver(() => {
-                if (mtmChartRef.current) chart.applyOptions({ width: mtmChartRef.current.clientWidth });
-            });
-            obs.observe(mtmChartRef.current);
-            cleanup = () => { obs.disconnect(); chart.remove(); mtmChart.current = null; };
-        });
-        return cleanup;
-    }, [dailyData]);
-
-    // ── Cumulative P&L chart ──────────────────────────────────────────
-    useEffect(() => {
-        if (!cumChartRef.current || dailyData.length === 0) return;
-        let cleanup = () => {};
-        import('lightweight-charts').then(({ createChart, AreaSeries }) => {
-            if (cumChart.current || !cumChartRef.current) return;
-            const chart = createChart(cumChartRef.current, {
-                width:  cumChartRef.current.clientWidth || 600,
-                height: 150,
-                layout: { background: { type: 'solid', color: 'transparent' }, textColor: 'rgba(255,255,255,0.45)', fontSize: 10 },
-                grid:   { vertLines: { color: 'rgba(255,255,255,0.03)' }, horzLines: { color: 'rgba(255,255,255,0.03)' } },
-                rightPriceScale: { borderColor: 'rgba(255,255,255,0.08)' },
-                timeScale:       { borderColor: 'rgba(255,255,255,0.08)' },
-                crosshair: { vertLine: { color: 'rgba(99,102,241,0.3)' }, horzLine: { color: 'rgba(99,102,241,0.3)' } },
-            });
-
-            const lastVal = dailyData[dailyData.length - 1]?.cumulative || 0;
-            const lineColor = lastVal >= 0 ? '#10b981' : '#ef4444';
-            const series = chart.addSeries(AreaSeries, {
-                lineColor,
-                topColor:    lastVal >= 0 ? 'rgba(16,185,129,0.25)'  : 'rgba(239,68,68,0.25)',
-                bottomColor: lastVal >= 0 ? 'rgba(16,185,129,0.01)'  : 'rgba(239,68,68,0.01)',
-                lineWidth: 2,
-                priceFormat: { type: 'price', precision: 0, minMove: 1 },
-            });
-            series.setData(dailyData.map(d => ({ time: d.date, value: d.cumulative })));
-            chart.timeScale().fitContent();
-            cumChart.current = chart;
-
-            const obs = new ResizeObserver(() => {
-                if (cumChartRef.current) chart.applyOptions({ width: cumChartRef.current.clientWidth });
-            });
-            obs.observe(cumChartRef.current);
-            cleanup = () => { obs.disconnect(); chart.remove(); cumChart.current = null; };
-        });
-        return cleanup;
-    }, [dailyData]);
+    // (MTM + Cumulative P&L charts removed — focus on options analytics)
 
     // (Recent Transactions section removed — replaced with Watchlist below)
 
@@ -449,33 +371,7 @@ export default function DashboardPage() {
                 />
             </div>
 
-            {/* ── Row 2: Charts side-by-side ───────────────────────── */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-md)', marginBottom: 'var(--space-lg)' }}>
-                <div className="card">
-                    <div className="card-header">
-                        <span className="card-title"><BarChart2 size={13} /> Daily MTM</span>
-                        <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>YTD {new Date().getFullYear()}</span>
-                    </div>
-                    {dailyData.length > 0
-                        ? <div ref={mtmChartRef} style={{ width: '100%', minHeight: 150 }} />
-                        : <ChartPlaceholder />
-                    }
-                </div>
-                <div className="card">
-                    <div className="card-header">
-                        <span className="card-title"><TrendingUp size={13} /> Cumulative P&L</span>
-                        <span style={{ fontSize: 10, color: dailyData.length > 0 && dailyData[dailyData.length-1]?.cumulative >= 0 ? 'var(--green)' : 'var(--red)' }}>
-                            {dailyData.length > 0 ? fmtPnl(dailyData[dailyData.length-1]?.cumulative || 0) : '—'}
-                        </span>
-                    </div>
-                    {dailyData.length > 0
-                        ? <div ref={cumChartRef} style={{ width: '100%', minHeight: 150 }} />
-                        : <ChartPlaceholder />
-                    }
-                </div>
-            </div>
-
-            {/* ── Row 3: Market Context + Fear & Greed (side by side) ── */}
+            {/* ── Row 2: Market Context + Fear & Greed (side by side) ── */}
             <div style={{ display: 'flex', gap: 'var(--space-md)', alignItems: 'stretch', marginBottom: 'var(--space-lg)' }}>
                 <div style={{ flex: '3 1 0', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
                     {todayMeta && <MarketContextPanel meta={todayMeta} noMarginBottom />}
@@ -485,7 +381,12 @@ export default function DashboardPage() {
                 </div>
             </div>
 
-            {/* ── Row 3b: Market Vitals ─────────────────────────────── */}
+            {/* ── Row 2b: Volatility Indicators ──────────────────────── */}
+            {marketVitals && (marketVitals.vix != null || marketVitals.vvix != null) && (
+                <VolatilityRow vitals={marketVitals} />
+            )}
+
+            {/* ── Row 2c: Market Vitals ──────────────────────────────── */}
             {marketVitals && <MarketVitalsRow vitals={marketVitals} />}
 
             {/* ── Row 4: P&L Analysis ──────────────────────────────── */}
@@ -831,14 +732,6 @@ function SectionHeader({ label, sub }) {
     );
 }
 
-function ChartPlaceholder() {
-    return (
-        <div style={{ height: 150, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: 12 }}>
-            Sync trades to see chart data
-        </div>
-    );
-}
-
 // ── Market Context Panel ───────────────────────────────────────────────────
 
 const VIX_REGIME_COLOR = {
@@ -1175,6 +1068,71 @@ function Speedometer({ score, label, color, title, subtitle, id = 'fg' }) {
                 <text x={cx + outerR - 2} y={112} textAnchor="end" fontSize={6.5}
                     fill="rgba(255,255,255,0.25)">100 Greed</text>
             </svg>
+        </div>
+    );
+}
+
+// ── VolatilityRow (VIX / VVIX / SKEW) ─────────────────────────────────────
+
+function vixRegime(v) {
+    if (v == null) return { label: '—', color: 'var(--text-muted)' };
+    if (v < 12) return { label: 'Suppressed', color: '#10b981' };
+    if (v < 16) return { label: 'Low',        color: '#34d399' };
+    if (v < 20) return { label: 'Normal',     color: '#f59e0b' };
+    if (v < 25) return { label: 'Elevated',   color: '#f97316' };
+    if (v < 35) return { label: 'High',       color: '#ef4444' };
+    return                { label: 'Extreme',   color: '#dc2626' };
+}
+
+function VolatilityRow({ vitals }) {
+    const { vix, vvix, skew } = vitals;
+    const regime = vixRegime(vix);
+
+    return (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 'var(--space-md)', marginBottom: 'var(--space-md)' }}>
+            {/* VIX */}
+            <div className="card" style={{ padding: '10px 14px' }}>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    CBOE VIX
+                </div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                    <span style={{ fontSize: 26, fontWeight: 800, color: regime.color, lineHeight: 1 }}>
+                        {vix != null ? vix.toFixed(2) : '—'}
+                    </span>
+                    <span style={{ fontSize: 11, fontWeight: 600, color: regime.color }}>
+                        {regime.label}
+                    </span>
+                </div>
+                <div style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 4 }}>
+                    S&amp;P 500 implied volatility · 30d
+                </div>
+            </div>
+
+            {/* VVIX */}
+            <div className="card" style={{ padding: '10px 14px' }}>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    CBOE VVIX
+                </div>
+                <div style={{ fontSize: 26, fontWeight: 800, color: vvix != null && vvix > 100 ? '#f59e0b' : 'var(--text-primary)', lineHeight: 1 }}>
+                    {vvix != null ? vvix.toFixed(2) : '—'}
+                </div>
+                <div style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 4 }}>
+                    Volatility of VIX · normal range 60–100
+                </div>
+            </div>
+
+            {/* SKEW */}
+            <div className="card" style={{ padding: '10px 14px' }}>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    CBOE SKEW
+                </div>
+                <div style={{ fontSize: 26, fontWeight: 800, color: skew != null && skew > 140 ? '#f97316' : 'var(--text-primary)', lineHeight: 1 }}>
+                    {skew != null ? skew.toFixed(2) : '—'}
+                </div>
+                <div style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 4 }}>
+                    Tail-risk premium · normal range 100–150
+                </div>
+            </div>
         </div>
     );
 }

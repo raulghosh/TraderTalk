@@ -72,11 +72,12 @@ export async function GET() {
         return NextResponse.json(_cache);
     }
 
-    // Run multpl.com + Schwab price history + live SPX quote in parallel
-    const [multplResult, histData, quoteResult] = await Promise.allSettled([
+    // Run multpl.com + Schwab price history + live quotes (SPX, VIX, VVIX, SKEW) in parallel
+    const [multplResult, histData, quoteResult, volQuoteResult] = await Promise.allSettled([
         fetchMultplFundamentals(),
         schwabFetch('/marketdata/pricehistory?symbol=%24SPX&periodType=year&period=2&frequencyType=daily&frequency=1'),
         schwabFetch('/marketdata/quotes?symbols=%24SPX'),
+        schwabFetch('/marketdata/quotes?symbols=%24VIX.X,%24VVIX.X,%24SKEW.X'),
     ]);
 
     // ── P/E and Dividend Yield (multpl.com) ──────────────────────────────
@@ -123,6 +124,24 @@ export async function GET() {
         console.warn('[MarketVitals] Schwab price history failed:', histData.reason?.message);
     }
 
+    // ── VIX / VVIX / SKEW (Schwab quotes) ───────────────────────────────
+    let vix  = null;
+    let vvix = null;
+    let skew = null;
+
+    if (volQuoteResult.status === 'fulfilled') {
+        const q = volQuoteResult.value || {};
+        const extract = (sym) => {
+            const quote = q[sym]?.quote || {};
+            return quote.lastPrice || quote.closePrice || null;
+        };
+        vix  = extract('$VIX.X');
+        vvix = extract('$VVIX.X');
+        skew = extract('$SKEW.X');
+    } else {
+        console.warn('[MarketVitals] Vol quotes failed:', volQuoteResult.reason?.message);
+    }
+
     // Use live price when available, fall back to EOD candle close
     const currentPrice = livePrice || eodPrice;
     const premiumPct   = currentPrice && sma200
@@ -139,6 +158,9 @@ export async function GET() {
         sma200,
         premiumPct,
         candleCount,
+        vix:  vix  != null ? Math.round(vix  * 100) / 100 : null,
+        vvix: vvix != null ? Math.round(vvix * 100) / 100 : null,
+        skew: skew != null ? Math.round(skew * 100) / 100 : null,
         fetchedAt: new Date().toISOString(),
     };
 
