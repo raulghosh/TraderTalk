@@ -155,10 +155,13 @@ ${JSON.stringify(context.recentTrades, null, 2)}
 - manage_watchlist: Add/remove symbols from the watchlist
 - create_alert: Create a price or condition alert for a symbol
 - get_economic_calendar: Get economic events, OpEx dates, and earnings for today or a specific date
+- paper_trade: Submit, view, or manage paper trades on Alpaca (simulated funds, real market conditions). Use for: testing trade ideas without real money, viewing paper portfolio/positions/orders, closing paper positions. Equity/ETF only — not options contracts.
 
 Use tools whenever live data or computation would help. When asked about risk/Greeks, ALWAYS use calculate_greeks with scope="portfolio".
 When the user asks to "alert me when X" or "notify me if Y", ALWAYS use create_alert.
 When the user asks about today's economic events, earnings calendar, or key dates, use get_economic_calendar.
+When the user asks to "paper trade", "test this trade", "simulate buying X", or "what would happen if I bought X", use paper_trade.
+IMPORTANT: Always confirm the order details with the user before calling paper_trade with action="submit".
 
 IMPORTANT — Symbol formats: Indices MUST use $ prefix: $SPX, $NDX, $RUT, $VIX.
 

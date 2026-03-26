@@ -20,18 +20,18 @@
 
 import { NextResponse } from 'next/server';
 import { schwabFetch } from '@/lib/schwabServer';
+import { fetchBars, fetchSnapshots } from '@/lib/alpacaServer';
 
 // 30-min cache — P/E and div yield are daily figures, 200d SMA barely moves
 let _cache = null;
 let _cacheTs = 0;
 const TTL = 30 * 60 * 1000;
 
-// ── stooq.com VIX fallback ────────────────────────────────────────────────
+// ── Alpaca fallback helpers ────────────────────────────────────────────────
 
 /**
- * Fetch VIX (and approximate VVIX via ^vvix) from stooq.com CSV endpoint.
- * Used as a free fallback when Schwab is not authenticated.
- * stooq returns: Date,Open,High,Low,Close,Volume
+ * Fetch VIX from stooq.com (CBOE indices not available on Alpaca free tier).
+ * Alpaca doesn't carry $VIX as a symbol.
  */
 async function fetchStooqVix() {
     const fetcher = async (symbol) => {
@@ -55,6 +55,43 @@ async function fetchStooqVix() {
         fetcher('^vvix'),
     ]);
     return { vix, vvix };   // SKEW not available on stooq
+}
+
+/**
+ * Use Alpaca to get SPY bars and derive a SPX proxy 200-day SMA + current price.
+ * SPY ≈ SPX / 10 (approximate multiplier, good enough for % premium/discount).
+ * Also fetches SPY snapshot for a live price.
+ */
+async function fetchAlpacaSpxProxy() {
+    try {
+        const SPY_TO_SPX = 10.15; // rough multiplier to convert SPY → SPX
+
+        const [bars, snapshots] = await Promise.all([
+            fetchBars('SPY', {
+                timeframe: '1Day',
+                start: new Date(Date.now() - 2 * 365 * 86400000).toISOString().split('T')[0],
+            }),
+            fetchSnapshots(['SPY']),
+        ]);
+
+        if (!bars || bars.length < 2) return null;
+
+        // 200-day SMA on SPY, then scale to SPX
+        const lookback = bars.slice(-200);
+        const spySma200 = lookback.reduce((sum, b) => sum + b.c, 0) / lookback.length;
+        const sma200 = Math.round(spySma200 * SPY_TO_SPX * 100) / 100;
+
+        // Live price from snapshot
+        const spySnap    = snapshots?.SPY;
+        const spyPrice   = spySnap?.latestTrade?.p || spySnap?.dailyBar?.c || bars[bars.length - 1].c;
+        const currentPrice = Math.round(spyPrice * SPY_TO_SPX * 100) / 100;
+        const eodPrice     = Math.round(bars[bars.length - 1].c * SPY_TO_SPX * 100) / 100;
+
+        return { sma200, currentPrice, eodPrice, source: 'alpaca/SPY-proxy' };
+    } catch (err) {
+        console.warn('[MarketVitals] Alpaca SPX proxy failed:', err.message);
+        return null;
+    }
 }
 
 // ── multpl.com helpers ────────────────────────────────────────────────────
@@ -135,10 +172,11 @@ export async function GET() {
         console.warn('[MarketVitals] SPX quote failed:', quoteResult.reason?.message);
     }
 
-    // ── $SPX 200-day SMA (Schwab price history — EOD) ───────────────────
+    // ── $SPX 200-day SMA (Schwab price history — EOD, Alpaca SPY proxy fallback) ──
     let sma200       = null;
     let eodPrice     = null;
     let candleCount  = 0;
+    let smaSource    = 'schwab';
 
     if (histData.status === 'fulfilled') {
         const candles = histData.value?.candles || [];
@@ -153,6 +191,16 @@ export async function GET() {
         }
     } else {
         console.warn('[MarketVitals] Schwab price history failed:', histData.reason?.message);
+
+        // Fallback: derive SPX 200-day SMA from Alpaca SPY bars
+        const alpacaProxy = await fetchAlpacaSpxProxy();
+        if (alpacaProxy) {
+            sma200      = alpacaProxy.sma200;
+            eodPrice    = alpacaProxy.eodPrice;
+            smaSource   = alpacaProxy.source;
+            // Use alpaca live price as the current price if Schwab quote also failed
+            if (livePrice == null) livePrice = alpacaProxy.currentPrice;
+        }
     }
 
     // ── VIX / VVIX / SKEW (Schwab quotes, stooq fallback) ───────────────

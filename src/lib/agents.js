@@ -8,6 +8,7 @@
  */
 
 import { schwabFetch } from './schwabServer.js';
+import { submitPaperOrder, getPaperAccount, getPaperPositions, closePaperPosition } from './alpacaServer.js';
 import { addToWatchlist, removeFromWatchlist, getWatchlist } from './watchlistStore.js';
 import { createAlert } from './alertStore.js';
 import { enrichTimestamp, enrichEventCalendar } from './metadataEnricher.js';
@@ -169,6 +170,29 @@ export const TOOL_DEFINITIONS = [
             },
         },
     },
+    {
+        name: 'paper_trade',
+        description: 'Submit, view, or manage paper trades on the Alpaca paper trading account. Use this when the user wants to test a trade idea without real money, check their paper portfolio, or simulate entering/exiting a position. Paper trades execute in real market conditions but with simulated funds. IMPORTANT: Always confirm with the user before submitting an order.',
+        parameters: {
+            type: 'object',
+            properties: {
+                action: {
+                    type: 'string',
+                    enum: ['submit', 'view_account', 'view_positions', 'view_orders', 'cancel', 'close_position'],
+                    description: 'submit = place a new paper order; view_account = show paper account balance; view_positions = show open paper positions; view_orders = show recent orders; cancel = cancel an order; close_position = market-close a position',
+                },
+                symbol: { type: 'string', description: 'Required for submit/close_position. Equity ticker e.g. "SPY", "AAPL". Note: Alpaca paper trading is equity/ETF only — not options contracts.' },
+                qty: { type: 'number', description: 'Number of shares. Required for submit.' },
+                side: { type: 'string', enum: ['buy', 'sell'], description: 'Required for submit.' },
+                orderType: { type: 'string', enum: ['market', 'limit', 'stop', 'stop_limit'], description: 'Order type. Default: market.' },
+                limitPrice: { type: 'number', description: 'Required for limit and stop_limit orders.' },
+                stopPrice: { type: 'number', description: 'Required for stop and stop_limit orders.' },
+                timeInForce: { type: 'string', enum: ['day', 'gtc'], description: 'Time in force. Default: day.' },
+                orderId: { type: 'string', description: 'Required for cancel action.' },
+            },
+            required: ['action'],
+        },
+    },
 ];
 
 // ── Tool execution ─────────────────────────────────────────────────────
@@ -191,6 +215,8 @@ export async function executeTool(name, params, context = {}) {
             return createAlertTool(params);
         case 'get_economic_calendar':
             return getEconomicCalendar(params, context);
+        case 'paper_trade':
+            return await executePaperTrade(params);
         default:
             return { error: `Unknown tool: ${name}` };
     }
@@ -916,4 +942,92 @@ function getEconomicCalendar(params, context) {
         earningsSeason: timestamp.earningsSeason,
         earningsForPositions,
     };
+}
+
+// ── paper_trade ────────────────────────────────────────────────────────
+
+async function executePaperTrade(params) {
+    const { action } = params;
+
+    try {
+        if (action === 'view_account') {
+            const acct = await getPaperAccount();
+            return {
+                account: {
+                    equity:         parseFloat(acct.equity)          || 0,
+                    cash:           parseFloat(acct.cash)            || 0,
+                    buyingPower:    parseFloat(acct.buying_power)    || 0,
+                    portfolioValue: parseFloat(acct.portfolio_value) || 0,
+                    status:         acct.status,
+                },
+                note: 'This is your Alpaca paper trading account (simulated funds, real market conditions).',
+            };
+        }
+
+        if (action === 'view_positions') {
+            const positions = await getPaperPositions();
+            if (!positions || positions.length === 0) {
+                return { positions: [], note: 'No open paper positions.' };
+            }
+            return {
+                positions: positions.map(p => ({
+                    symbol:          p.symbol,
+                    qty:             parseFloat(p.qty)            || 0,
+                    side:            p.side,
+                    avgEntryPrice:   parseFloat(p.avg_entry_price) || 0,
+                    currentPrice:    parseFloat(p.current_price)   || 0,
+                    marketValue:     parseFloat(p.market_value)    || 0,
+                    unrealizedPl:    parseFloat(p.unrealized_pl)   || 0,
+                    unrealizedPlPct: parseFloat(p.unrealized_plpc) * 100 || 0,
+                })),
+                note: 'Paper positions — simulated only, not real trades.',
+            };
+        }
+
+        if (action === 'submit') {
+            const { symbol, qty, side, orderType = 'market', limitPrice, stopPrice, timeInForce = 'day' } = params;
+            if (!symbol || !qty || !side) {
+                return { error: 'symbol, qty, and side are required for submit action.' };
+            }
+
+            const order = {
+                symbol:        symbol.toUpperCase(),
+                qty:           String(qty),
+                side,
+                type:          orderType,
+                time_in_force: timeInForce,
+                ...(limitPrice ? { limit_price: String(limitPrice) } : {}),
+                ...(stopPrice  ? { stop_price:  String(stopPrice)  } : {}),
+            };
+
+            const result = await submitPaperOrder(order);
+            return {
+                success:     true,
+                orderId:     result.id,
+                symbol:      result.symbol,
+                qty:         result.qty,
+                side:        result.side,
+                type:        result.type,
+                status:      result.status,
+                submittedAt: result.submitted_at,
+                note: '⚠️ This is a PAPER trade — simulated funds only, no real money involved.',
+            };
+        }
+
+        if (action === 'close_position') {
+            const { symbol } = params;
+            if (!symbol) return { error: 'symbol is required for close_position action.' };
+            const result = await closePaperPosition(symbol);
+            return {
+                success: true,
+                symbol,
+                orderId: result.id || null,
+                note: `Closing paper position in ${symbol} at market price.`,
+            };
+        }
+
+        return { error: `Unknown paper_trade action: ${action}` };
+    } catch (err) {
+        return { error: `Paper trade failed: ${err.message}` };
+    }
 }
