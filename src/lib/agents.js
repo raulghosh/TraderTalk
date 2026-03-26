@@ -8,7 +8,7 @@
  */
 
 import { schwabFetch } from './schwabServer.js';
-import { submitPaperOrder, getPaperAccount, getPaperPositions, closePaperPosition } from './alpacaServer.js';
+import { submitPaperOrder, getPaperAccount, getPaperPositions, closePaperPosition, fetchBars } from './alpacaServer.js';
 import { addToWatchlist, removeFromWatchlist, getWatchlist } from './watchlistStore.js';
 import { createAlert } from './alertStore.js';
 import { enrichTimestamp, enrichEventCalendar } from './metadataEnricher.js';
@@ -65,17 +65,17 @@ export const TOOL_DEFINITIONS = [
     },
     {
         name: 'analyze_options_chain',
-        description: 'Fetch the options chain for a symbol and analyze it. Can compute: volatility surface (IV by strike and expiry), put/call skew, max pain, put/call ratio, unusual volume.',
+        description: 'Fetch the options chain for a symbol and perform professional-grade analysis. Modes: vol_surface (IV by strike/expiry), skew (moneyness-based), delta_skew (25d/10d skew by delta across all expirations), butterfly (vol smile curvature/convexity), fwd_vol (forward-forward volatility between expirations), vol_richness (IV vs realized vol — cheap/rich assessment), max_pain (max pain strike), put_call_ratio (aggregate P/C ratio), oi_pinning (high-OI pinning strikes), unusual_volume (contracts with exceptional volume/OI ratio), summary.',
         parameters: {
             type: 'object',
             properties: {
                 symbol: { type: 'string', description: 'Underlying symbol. For equities/ETFs: AAPL, SPY, QQQ, IWM. For indices use $ prefix: $SPX, $NDX, $RUT, $VIX. IMPORTANT: SPX → $SPX, NDX → $NDX, RUT → $RUT.' },
                 analysis: {
                     type: 'string',
-                    enum: ['vol_surface', 'skew', 'max_pain', 'put_call_ratio', 'summary'],
-                    description: 'Type of analysis to perform',
+                    enum: ['vol_surface', 'skew', 'delta_skew', 'butterfly', 'fwd_vol', 'vol_richness', 'max_pain', 'put_call_ratio', 'oi_pinning', 'unusual_volume', 'summary'],
+                    description: 'Type of analysis to perform. delta_skew = professional 25d/10d skew; butterfly = vol smile curvature; fwd_vol = forward vol between expirations; vol_richness = IV vs realized vol; oi_pinning = high-OI pinning strikes; unusual_volume = exceptional volume/OI contracts.',
                 },
-                strikeCount: { type: 'number', description: 'Number of strikes around ATM to include. Default 20.' },
+                strikeCount: { type: 'number', description: 'Number of strikes around ATM to include. Default 20 (auto-increased to 40 for delta_skew, butterfly, unusual_volume).' },
             },
             required: ['symbol', 'analysis'],
         },
@@ -337,8 +337,63 @@ const INDEX_MAP = {
     DJI: '$DJI', COMPX: '$COMPX', OEX: '$OEX',
 };
 
+// Map index symbols → ETF proxies for Alpaca historical bars (Alpaca doesn't carry indices)
+const INDEX_TO_ETF = { '$SPX': 'SPY', '$NDX': 'QQQ', '$RUT': 'IWM', '$DJI': 'DIA' };
+
+/**
+ * Find the strike in a Schwab strikesMap closest to a target absolute delta.
+ * Returns { strike, delta, iv, bid, ask, mid, oi, volume } or null.
+ */
+function findStrikeByDelta(strikesMap, targetAbsDelta, tolerance = 0.10) {
+    let best = null, bestDiff = Infinity;
+    for (const [strike, contracts] of Object.entries(strikesMap)) {
+        const c = contracts[0] || {};
+        const absDelta = Math.abs(c.delta || 0);
+        if (absDelta === 0) continue;
+        const diff = Math.abs(absDelta - targetAbsDelta);
+        if (diff < bestDiff && diff <= tolerance) {
+            bestDiff = diff;
+            best = {
+                strike: parseFloat(strike),
+                delta: c.delta,
+                iv: c.volatility,
+                bid: c.bid || 0,
+                ask: c.ask || 0,
+                mid: ((c.bid || 0) + (c.ask || 0)) / 2,
+                oi: c.openInterest || 0,
+                volume: c.totalVolume || 0,
+            };
+        }
+    }
+    return best;
+}
+
+/**
+ * Get ATM implied volatility from a call/put strikes map.
+ * Prefers delta-based (|delta| ≈ 0.50), falls back to strike nearest spot.
+ */
+function getATMiv(callStrikes, putStrikes, spotPrice) {
+    const byDelta = findStrikeByDelta(callStrikes, 0.50, 0.20);
+    if (byDelta?.iv) return { iv: byDelta.iv, strike: byDelta.strike, method: 'delta' };
+    // Fallback: strike closest to spot
+    let best = null, bestDiff = Infinity;
+    for (const [strike, contracts] of Object.entries(callStrikes)) {
+        const s = parseFloat(strike);
+        if (Math.abs(s - spotPrice) < bestDiff) {
+            bestDiff = Math.abs(s - spotPrice);
+            const c = contracts[0] || {};
+            if (c.volatility > 0) best = { iv: c.volatility, strike: s, method: 'moneyness' };
+        }
+    }
+    return best;
+}
+
 async function analyzeChain(params) {
-    const { analysis, strikeCount = 20 } = params;
+    const { analysis } = params;
+    // Widen strike count for analyses that need deep OTM strikes
+    const strikeCount = ['delta_skew', 'butterfly', 'unusual_volume'].includes(analysis)
+        ? Math.max(params.strikeCount || 20, 40)
+        : (params.strikeCount || 20);
     // Normalize: "SPX" → "$SPX", already-correct "$SPX" stays as-is
     const rawSym = (params.symbol || '').toUpperCase().trim();
     const symbol = INDEX_MAP[rawSym] || params.symbol;
@@ -367,6 +422,18 @@ async function analyzeChain(params) {
                 return buildPutCallRatio(callMap, putMap, symbol);
             case 'summary':
                 return buildChainSummary(callMap, putMap, underlyingPrice, symbol);
+            case 'delta_skew':
+                return buildDeltaSkew(callMap, putMap, underlyingPrice, symbol);
+            case 'butterfly':
+                return buildButterfly(callMap, putMap, underlyingPrice, symbol);
+            case 'fwd_vol':
+                return buildForwardVol(callMap, putMap, underlyingPrice, symbol);
+            case 'vol_richness':
+                return await buildVolRichness(callMap, putMap, underlyingPrice, symbol);
+            case 'oi_pinning':
+                return buildOIPinning(callMap, putMap, underlyingPrice, symbol);
+            case 'unusual_volume':
+                return buildUnusualVolume(callMap, putMap, underlyingPrice, symbol);
             default:
                 return { error: `Unknown analysis: ${analysis}` };
         }
@@ -554,6 +621,394 @@ function buildChainSummary(callMap, putMap, spotPrice, symbol) {
         putCallRatio: pcr,
         skew: sk.summary,
         expirationCount: Object.keys(callMap).length,
+    };
+}
+
+// ── delta_skew ────────────────────────────────────────────────────────
+
+function buildDeltaSkew(callMap, putMap, spotPrice, symbol) {
+    const results = [];
+
+    for (const expiryKey of Object.keys(callMap).sort()) {
+        const [expiry, dteStr] = expiryKey.split(':');
+        const dte = parseInt(dteStr) || Math.round((new Date(expiry) - new Date()) / 86400000);
+        const callStrikes = callMap[expiryKey] || {};
+        const putStrikes  = putMap[expiryKey] || putMap[Object.keys(putMap).sort().find(k => k.startsWith(expiry))] || {};
+
+        const atm     = findStrikeByDelta(callStrikes, 0.50, 0.20);
+        const call25d = findStrikeByDelta(callStrikes, 0.25, 0.10);
+        const call10d = findStrikeByDelta(callStrikes, 0.10, 0.08);
+        const put25d  = findStrikeByDelta(putStrikes,  0.25, 0.10);
+        const put10d  = findStrikeByDelta(putStrikes,  0.10, 0.08);
+
+        // Need at least ATM and one wing to be useful
+        if (!atm || (!put25d && !call25d)) continue;
+
+        const toIVpct = (iv) => iv != null ? Math.round(iv * 10000) / 100 : null; // 0.25 → 25.00
+
+        const entry = {
+            expiry, dte,
+            atmIV:     toIVpct(atm?.iv),
+            atmStrike: atm?.strike,
+            put25dIV:  toIVpct(put25d?.iv),
+            call25dIV: toIVpct(call25d?.iv),
+            put10dIV:  toIVpct(put10d?.iv),
+            call10dIV: toIVpct(call10d?.iv),
+            skew25d:   (put25d?.iv != null && call25d?.iv != null) ? Math.round((put25d.iv - call25d.iv) * 10000) / 100 : null,
+            skew10d:   (put10d?.iv != null && call10d?.iv != null) ? Math.round((put10d.iv - call10d.iv) * 10000) / 100 : null,
+            rr25d:     (call25d?.iv != null && put25d?.iv != null) ? Math.round((call25d.iv - put25d.iv) * 10000) / 100 : null,
+        };
+        results.push(entry);
+    }
+
+    if (results.length === 0) {
+        return { error: 'Could not compute delta-based skew — insufficient delta data in the chain.' };
+    }
+
+    return {
+        analysis: 'delta_skew',
+        symbol, spotPrice,
+        expirations: results,
+        note: 'skew25d/10d = putIV - callIV (positive = puts richer = typical negative skew). rr25d = callIV - putIV (risk reversal convention).',
+    };
+}
+
+// ── butterfly ─────────────────────────────────────────────────────────
+
+function buildButterfly(callMap, putMap, spotPrice, symbol) {
+    const results = [];
+
+    for (const expiryKey of Object.keys(callMap).sort()) {
+        const [expiry, dteStr] = expiryKey.split(':');
+        const dte = parseInt(dteStr) || Math.round((new Date(expiry) - new Date()) / 86400000);
+        const callStrikes = callMap[expiryKey] || {};
+        const putStrikes  = putMap[expiryKey] || putMap[Object.keys(putMap).sort().find(k => k.startsWith(expiry))] || {};
+
+        const atm     = findStrikeByDelta(callStrikes, 0.50, 0.20);
+        const call25d = findStrikeByDelta(callStrikes, 0.25, 0.10);
+        const call10d = findStrikeByDelta(callStrikes, 0.10, 0.08);
+        const put25d  = findStrikeByDelta(putStrikes,  0.25, 0.10);
+        const put10d  = findStrikeByDelta(putStrikes,  0.10, 0.08);
+
+        if (!atm) continue;
+
+        const toIVpct = (iv) => iv != null ? Math.round(iv * 10000) / 100 : null;
+
+        // Vol butterfly = (wing_put_IV + wing_call_IV) / 2 - ATM_IV
+        const fly25dVol = (put25d?.iv != null && call25d?.iv != null && atm?.iv != null)
+            ? Math.round(((put25d.iv + call25d.iv) / 2 - atm.iv) * 10000) / 100
+            : null;
+        const fly10dVol = (put10d?.iv != null && call10d?.iv != null && atm?.iv != null)
+            ? Math.round(((put10d.iv + call10d.iv) / 2 - atm.iv) * 10000) / 100
+            : null;
+
+        // Dollar butterfly = long_put_wing + long_call_wing - 2 * ATM (in premium terms)
+        const fly25dPrice = (put25d && call25d && atm)
+            ? Math.round((put25d.mid + call25d.mid - 2 * atm.mid) * 100) / 100
+            : null;
+        const fly10dPrice = (put10d && call10d && atm)
+            ? Math.round((put10d.mid + call10d.mid - 2 * atm.mid) * 100) / 100
+            : null;
+
+        results.push({
+            expiry, dte,
+            atmIV: toIVpct(atm?.iv),
+            fly25dVol, fly10dVol,
+            fly25dPrice, fly10dPrice,
+        });
+    }
+
+    if (results.length === 0) {
+        return { error: 'Could not compute butterfly pricing — insufficient delta data in the chain.' };
+    }
+
+    return {
+        analysis: 'butterfly',
+        symbol, spotPrice,
+        expirations: results,
+        note: 'Positive fly vol = convex smile (wings richer than belly). Higher fly = more demand for tail hedging.',
+    };
+}
+
+// ── fwd_vol ───────────────────────────────────────────────────────────
+
+function buildForwardVol(callMap, putMap, spotPrice, symbol) {
+    // Collect ATM IV per expiration
+    const expiries = Object.keys(callMap).sort().map(key => {
+        const [date, dteStr] = key.split(':');
+        const dte = parseInt(dteStr) || Math.round((new Date(date) - new Date()) / 86400000);
+        const callStrikes = callMap[key] || {};
+        const putStrikes  = putMap[key] || {};
+        const atmData = getATMiv(callStrikes, putStrikes, spotPrice);
+        return { key, expiry: date, dte, atmIV: atmData?.iv || null, atmStrike: atmData?.strike || null };
+    }).filter(e => e.atmIV != null && e.dte > 0);
+
+    if (expiries.length < 2) {
+        return { error: `Forward vol requires at least 2 expirations with valid ATM IV. Found ${expiries.length}.` };
+    }
+
+    // Sort by DTE ascending
+    expiries.sort((a, b) => a.dte - b.dte);
+
+    const forwards = [];
+    for (let i = 0; i < expiries.length - 1; i++) {
+        const e1 = expiries[i], e2 = expiries[i + 1];
+        const T1 = e1.dte / 365, T2 = e2.dte / 365;
+        const IV1 = e1.atmIV, IV2 = e2.atmIV; // Schwab returns decimal (0.25 = 25%)
+
+        const fwdVar = (T2 * IV2 * IV2 - T1 * IV1 * IV1) / (T2 - T1);
+
+        let fwdVol = null;
+        let anomaly = false;
+        let note = null;
+
+        if (fwdVar < 0) {
+            anomaly = true;
+            note = 'Negative forward variance — possible calendar spread mispricing or stale quotes.';
+        } else {
+            fwdVol = Math.sqrt(fwdVar);
+        }
+
+        forwards.push({
+            fromExpiry: e1.expiry, toExpiry: e2.expiry,
+            fromDTE: e1.dte, toDTE: e2.dte,
+            iv1: Math.round(IV1 * 10000) / 100,  // as %
+            iv2: Math.round(IV2 * 10000) / 100,
+            fwdVol: fwdVol != null ? Math.round(fwdVol * 10000) / 100 : null,
+            anomaly, note,
+        });
+    }
+
+    return {
+        analysis: 'fwd_vol',
+        symbol, spotPrice,
+        termStructure: expiries.map(e => ({ expiry: e.expiry, dte: e.dte, atmIV: Math.round(e.atmIV * 10000) / 100 })),
+        forwards,
+        note: 'Forward vol = implied vol for the period between two expirations. Rising fwd vol indicates the market prices more uncertainty ahead.',
+    };
+}
+
+// ── vol_richness ──────────────────────────────────────────────────────
+
+async function buildVolRichness(callMap, putMap, spotPrice, symbol) {
+    // Get current ATM IV from nearest expiration
+    const nearExpKey = Object.keys(callMap).sort()[0];
+    if (!nearExpKey) return { error: 'No expirations found for vol richness analysis.' };
+
+    const callStrikes = callMap[nearExpKey] || {};
+    const putStrikes  = putMap[nearExpKey]  || putMap[Object.keys(putMap).sort()[0]] || {};
+    const atmData = getATMiv(callStrikes, putStrikes, spotPrice);
+
+    if (!atmData?.iv) return { error: 'Could not determine ATM IV — delta/strike data may be unavailable.' };
+
+    const atmIVpct = Math.round(atmData.iv * 10000) / 100; // as %
+
+    // Determine symbol for historical bars (Alpaca needs ETFs, not indices)
+    const barSymbol = INDEX_TO_ETF[symbol] || symbol.replace('$', '');
+    let realizedVol10d = null, realizedVol20d = null, barCount = 0;
+
+    try {
+        const start = new Date(Date.now() - 35 * 86400000).toISOString().split('T')[0];
+        const bars = await fetchBars(barSymbol, { start, timeframe: '1Day' });
+        barCount = bars.length;
+
+        if (bars.length >= 11) {
+            const computeRV = (data) => {
+                const returns = [];
+                for (let i = 1; i < data.length; i++) {
+                    returns.push(Math.log(data[i].c / data[i - 1].c));
+                }
+                const mean = returns.reduce((s, r) => s + r, 0) / returns.length;
+                const variance = returns.reduce((s, r) => s + (r - mean) ** 2, 0) / (returns.length - 1);
+                return Math.sqrt(variance) * Math.sqrt(252) * 100; // annualized %
+            };
+
+            const recent20 = bars.slice(-21); // 21 bars → 20 returns
+            const recent10 = bars.slice(-11); // 11 bars → 10 returns
+
+            if (recent20.length >= 11) realizedVol20d = Math.round(computeRV(recent20) * 100) / 100;
+            if (recent10.length >= 11) realizedVol10d = Math.round(computeRV(recent10) * 100) / 100;
+        }
+    } catch (err) {
+        // Alpaca fetch failed — proceed with IV-only analysis
+    }
+
+    const ivPremium = realizedVol20d != null ? Math.round((atmIVpct - realizedVol20d) * 100) / 100 : null;
+    const ivRatio   = realizedVol20d != null && realizedVol20d > 0 ? Math.round((atmIVpct / realizedVol20d) * 100) / 100 : null;
+
+    let assessment;
+    if (ivRatio == null) {
+        assessment = 'Insufficient historical data for realized vol comparison.';
+    } else if (ivRatio > 1.3) {
+        assessment = 'Vol appears RICH — IV is significantly above recent realized volatility.';
+    } else if (ivRatio > 1.1) {
+        assessment = 'Vol appears slightly rich — IV modestly above realized.';
+    } else if (ivRatio < 0.85) {
+        assessment = 'Vol appears CHEAP — IV is below recent realized volatility.';
+    } else if (ivRatio < 0.95) {
+        assessment = 'Vol appears slightly cheap — IV modestly below realized.';
+    } else {
+        assessment = 'Vol is fairly priced relative to recent realized volatility.';
+    }
+
+    return {
+        analysis: 'vol_richness',
+        symbol, spotPrice,
+        atmIV: atmIVpct,
+        atmStrike: atmData.strike,
+        realizedVol10d,
+        realizedVol20d,
+        ivPremium,
+        ivRatio,
+        assessment,
+        barSymbol,
+        barCount,
+        note: 'ATM IV from nearest expiry. Realized vol = annualized close-to-close standard deviation. ivRatio = atmIV / realizedVol20d.',
+    };
+}
+
+// ── oi_pinning ────────────────────────────────────────────────────────
+
+function buildOIPinning(callMap, putMap, spotPrice, symbol) {
+    const nearExpKey = Object.keys(callMap).sort()[0];
+    if (!nearExpKey) return { error: 'No expirations found.' };
+
+    const nearExp = nearExpKey.split(':')[0];
+    const callStrikes = callMap[nearExpKey] || {};
+    const putStrikes  = putMap[nearExpKey] || putMap[Object.keys(putMap).sort()[0]] || {};
+
+    // Merge OI per strike
+    const strikeOI = {};
+    for (const [strike, contracts] of Object.entries(callStrikes)) {
+        const s = parseFloat(strike);
+        if (!strikeOI[s]) strikeOI[s] = { strike: s, callOI: 0, putOI: 0, totalOI: 0 };
+        strikeOI[s].callOI = (contracts[0]?.openInterest || 0);
+        strikeOI[s].totalOI += strikeOI[s].callOI;
+    }
+    for (const [strike, contracts] of Object.entries(putStrikes)) {
+        const s = parseFloat(strike);
+        if (!strikeOI[s]) strikeOI[s] = { strike: s, callOI: 0, putOI: 0, totalOI: 0 };
+        strikeOI[s].putOI = (contracts[0]?.openInterest || 0);
+        strikeOI[s].totalOI += strikeOI[s].putOI;
+    }
+
+    const allStrikes = Object.values(strikeOI);
+    if (allStrikes.length === 0 || allStrikes.every(s => s.totalOI === 0)) {
+        return { error: 'No open interest data available — market may be closed or chain is illiquid.' };
+    }
+
+    // Stats
+    const totalOIs = allStrikes.map(s => s.totalOI);
+    const meanOI = totalOIs.reduce((s, v) => s + v, 0) / totalOIs.length;
+    const stdOI  = Math.sqrt(totalOIs.reduce((s, v) => s + (v - meanOI) ** 2, 0) / totalOIs.length);
+    const threshold = meanOI + 2 * stdOI;
+
+    // Exceptional strikes (> 2 std devs above mean)
+    const exceptional = allStrikes
+        .filter(s => s.totalOI > threshold)
+        .map(s => ({
+            ...s,
+            distFromSpot: Math.round(((s.strike / spotPrice) - 1) * 10000) / 100,
+            zScore: stdOI > 0 ? Math.round(((s.totalOI - meanOI) / stdOI) * 100) / 100 : null,
+        }))
+        .sort((a, b) => b.totalOI - a.totalOI);
+
+    // Top 5 by total OI
+    const top5 = [...allStrikes]
+        .sort((a, b) => b.totalOI - a.totalOI)
+        .slice(0, 5)
+        .map(s => ({
+            ...s,
+            distFromSpot: Math.round(((s.strike / spotPrice) - 1) * 10000) / 100,
+        }));
+
+    // Pinning risk: closest exceptional strike to spot
+    const closestExceptionalDist = exceptional.length > 0
+        ? Math.min(...exceptional.map(s => Math.abs(s.distFromSpot)))
+        : Infinity;
+    const pinningRisk = closestExceptionalDist <= 1 ? 'HIGH' : closestExceptionalDist <= 2 ? 'MODERATE' : 'LOW';
+
+    return {
+        analysis: 'oi_pinning',
+        symbol, spotPrice,
+        expiry: nearExp,
+        stats: { meanOI: Math.round(meanOI), stdOI: Math.round(stdOI), threshold: Math.round(threshold), totalStrikes: allStrikes.length },
+        exceptionalStrikes: exceptional,
+        top5Strikes: top5,
+        pinningRisk,
+        note: `Pinning risk is ${pinningRisk}. Exceptional = OI > mean + 2σ (${Math.round(threshold).toLocaleString()} contracts).`,
+    };
+}
+
+// ── unusual_volume ────────────────────────────────────────────────────
+
+function buildUnusualVolume(callMap, putMap, spotPrice, symbol) {
+    const flagged = [];
+
+    const processMap = (map, type) => {
+        for (const [expiryKey, strikes] of Object.entries(map)) {
+            const expiry = expiryKey.split(':')[0];
+            for (const [strike, contracts] of Object.entries(strikes)) {
+                const c = contracts[0] || {};
+                const volume = c.totalVolume || 0;
+                const oi = c.openInterest || 0;
+                if (oi < 10 || volume === 0) continue;
+
+                const volOIRatio = volume / oi;
+                if (volOIRatio < 1.5) continue;
+
+                const level = (volOIRatio > 3.0 && volume > 1000) ? 'highly_unusual'
+                    : (volOIRatio > 2.0 && volume > 500) ? 'unusual'
+                    : 'notable';
+
+                flagged.push({
+                    type, expiry,
+                    strike: parseFloat(strike),
+                    moneyness: Math.round(((parseFloat(strike) / spotPrice) - 1) * 10000) / 100,
+                    volume, oi,
+                    volOIRatio: Math.round(volOIRatio * 100) / 100,
+                    level,
+                    iv: c.volatility != null ? Math.round(c.volatility * 10000) / 100 : null,
+                    delta: c.delta != null ? Math.round(c.delta * 1000) / 1000 : null,
+                    bid: c.bid || 0,
+                    ask: c.ask || 0,
+                });
+            }
+        }
+    };
+
+    processMap(callMap, 'call');
+    processMap(putMap, 'put');
+
+    if (flagged.length === 0) {
+        return { error: 'No unusual volume detected — market may be closed or activity is normal.' };
+    }
+
+    // Sort by volume descending, take top 20
+    flagged.sort((a, b) => b.volume - a.volume);
+    const top = flagged.slice(0, 20);
+
+    // Summary stats
+    const totalCallVol = flagged.filter(f => f.type === 'call').reduce((s, f) => s + f.volume, 0);
+    const totalPutVol  = flagged.filter(f => f.type === 'put').reduce((s, f) => s + f.volume, 0);
+    const mostActiveExpiry = top[0]?.expiry || null;
+    const mostActiveStrike = top[0]?.strike || null;
+    const highlyUnusualCount = flagged.filter(f => f.level === 'highly_unusual').length;
+
+    return {
+        analysis: 'unusual_volume',
+        symbol, spotPrice,
+        unusualContracts: top,
+        totalFlagged: flagged.length,
+        summary: {
+            totalCallVol, totalPutVol,
+            callPutBias: totalCallVol > totalPutVol * 1.5 ? 'Bullish bias (heavy call activity)' :
+                totalPutVol > totalCallVol * 1.5 ? 'Bearish bias (heavy put activity)' : 'Mixed activity',
+            mostActiveExpiry,
+            mostActiveStrike,
+            highlyUnusualCount,
+        },
+        note: 'Flagged contracts have volume/OI ratio > 1.5. "highly_unusual" = ratio > 3 with vol > 1000.',
     };
 }
 

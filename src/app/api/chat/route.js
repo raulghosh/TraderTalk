@@ -151,7 +151,7 @@ ${JSON.stringify(context.recentTrades, null, 2)}
 ## Available Tools
 - calculate_greeks: Compute aggregated Greeks for the portfolio or custom legs
 - show_chart: Open a price chart with technical indicators
-- analyze_options_chain: Analyze options chain (vol surface, skew, max pain, put/call ratio)
+- analyze_options_chain: Options chain specialist — modes: vol_surface, skew, delta_skew (25d/10d skew by delta), butterfly (vol smile curvature), fwd_vol (forward vol between expirations), vol_richness (IV vs realized vol — cheap/rich), max_pain, put_call_ratio, oi_pinning (high-OI pinning strikes), unusual_volume, summary
 - manage_watchlist: Add/remove symbols from the watchlist
 - create_alert: Create a price or condition alert for a symbol
 - get_economic_calendar: Get economic events, OpEx dates, and earnings for today or a specific date
@@ -162,6 +162,11 @@ When the user asks to "alert me when X" or "notify me if Y", ALWAYS use create_a
 When the user asks about today's economic events, earnings calendar, or key dates, use get_economic_calendar.
 When the user asks to "paper trade", "test this trade", "simulate buying X", or "what would happen if I bought X", use paper_trade.
 IMPORTANT: Always confirm the order details with the user before calling paper_trade with action="submit".
+When the user asks about skew, prefer delta_skew for professional-grade analysis. Use skew for a quick moneyness-based view.
+When the user asks about vol being cheap/rich/expensive, use vol_richness.
+When the user asks about unusual activity, gamma pinning, or "what's unusual", use unusual_volume and oi_pinning.
+When the user asks about forward vol, term structure kinks, or calendar spreads, use fwd_vol.
+When the user asks about smile curvature or butterfly spreads, use butterfly.
 
 IMPORTANT — Symbol formats: Indices MUST use $ prefix: $SPX, $NDX, $RUT, $VIX.
 
