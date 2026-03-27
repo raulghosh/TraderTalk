@@ -9,6 +9,8 @@ import {
 import { computeRealizedPnl, computeUnrealizedPnl, filterYtd } from '@/lib/pnlUtils';
 import { fearGreedColor } from '@/lib/fearGreed';
 import { parseOptionSymbol, aggregateGreeks, strategyRiskSummary } from '@/lib/optionUtils';
+import { useWorkspace } from '@/context/WorkspaceProvider';
+import WorkspaceCanvas from '@/components/workspace/WorkspaceCanvas';
 
 // ── helpers ──────────────────────────────────────────────────────────────
 
@@ -33,6 +35,8 @@ const ETF_PICKS = [
 // ── main ─────────────────────────────────────────────────────────────────
 
 export default function DashboardPage() {
+    const { activeWorkspace } = useWorkspace();
+    const [viewMode, setViewMode] = useState('default'); // 'default' | 'workspace'
     const [accountData,  setAccountData]  = useState(null);
     const [positions,    setPositions]    = useState([]);
     const [transactions, setTransactions] = useState([]);  // local store trades
@@ -341,6 +345,30 @@ export default function DashboardPage() {
                     </p>
                 </div>
             </div>
+            {/* View Toggle: Default ↔ Workspace */}
+            {activeWorkspace?.layout?.length > 0 && (
+                <div style={{ display: 'flex', gap: 4, marginBottom: 12 }}>
+                    <button
+                        className={`btn-secondary${viewMode === 'default' ? ' active' : ''}`}
+                        onClick={() => setViewMode('default')}
+                        style={{ fontSize: 11, padding: '4px 10px', opacity: viewMode === 'default' ? 1 : 0.5 }}
+                    >
+                        Default View
+                    </button>
+                    <button
+                        className={`btn-secondary${viewMode === 'workspace' ? ' active' : ''}`}
+                        onClick={() => setViewMode('workspace')}
+                        style={{ fontSize: 11, padding: '4px 10px', opacity: viewMode === 'workspace' ? 1 : 0.5 }}
+                    >
+                        Workspace View
+                    </button>
+                </div>
+            )}
+
+            {viewMode === 'workspace' && activeWorkspace?.layout?.length > 0 ? (
+                <WorkspaceCanvas />
+            ) : (
+            <>
             {syncError && (
                 <div style={{ color: '#ef4444', fontSize: 12, marginBottom: 8, padding: '6px 12px', background: 'rgba(239,68,68,0.1)', borderRadius: 6 }}>
                     Sync error: {syncError}
@@ -371,7 +399,13 @@ export default function DashboardPage() {
                 />
             </div>
 
-            {/* ── Row 2: Market Context + Fear & Greed (side by side) ── */}
+            {/* ── Row 2: Volatility Regime (options-first — most important) ── */}
+            <VolatilityRow vitals={marketVitals || {}} />
+
+            {/* ── Row 2b: Market Vitals ────────────────────────────── */}
+            {marketVitals && <MarketVitalsRow vitals={marketVitals} />}
+
+            {/* ── Row 2c: Market Context + Fear & Greed ────────────── */}
             <div style={{ display: 'flex', gap: 'var(--space-md)', alignItems: 'stretch', marginBottom: 'var(--space-lg)' }}>
                 <div style={{ flex: '3 1 0', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
                     {todayMeta && <MarketContextPanel meta={todayMeta} noMarginBottom />}
@@ -380,12 +414,6 @@ export default function DashboardPage() {
                     <FearGreedSection cnn={todayMeta?.fearGreed} />
                 </div>
             </div>
-
-            {/* ── Row 2b: Volatility Indicators ──────────────────────── */}
-            <VolatilityRow vitals={marketVitals || {}} />
-
-            {/* ── Row 2c: Market Vitals ──────────────────────────────── */}
-            {marketVitals && <MarketVitalsRow vitals={marketVitals} />}
 
             {/* ── Row 4: P&L Analysis ──────────────────────────────── */}
             <SectionHeader label="P&L Analysis" sub={`YTD ${new Date().getFullYear()} · FIFO cost basis · ${ytdTx.length} transactions`} />
@@ -685,6 +713,8 @@ export default function DashboardPage() {
                     })}
                 </div>
             </div>
+            </>
+            )}
         </div>
     );
 }

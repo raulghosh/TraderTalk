@@ -185,6 +185,9 @@ export function ChatProvider({ children }) {
             if (data.action?.type === 'watchlist' || data.action?.added || data.action?.removed) {
                 window.dispatchEvent(new CustomEvent('watchlist-updated'));
             }
+            if (data.action?.type === 'workspace' && data.action?.payload) {
+                window.dispatchEvent(new CustomEvent('workspace-action', { detail: data.action.payload }));
+            }
         } catch (err) {
             console.warn('[Chat] Gemini unavailable, using fallback:', err.message);
             responseText = generateFallbackResponse(text, liveContext, richContext);

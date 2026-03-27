@@ -5,27 +5,30 @@ import { useState, useCallback, useRef } from 'react';
 import {
     LayoutDashboard, MessageSquare, BookOpen, Plug,
     Plus, ChevronDown, ChevronLeft, ChevronRight,
-    FolderOpen, Star, BarChart2, Bell, Wallet, User, FlaskConical
+    FolderOpen, Star, BarChart2, Bell, Wallet, User, FlaskConical,
+    Layers, HelpCircle
 } from 'lucide-react';
 import { useWorkspace } from '@/context/WorkspaceProvider';
 import { useLayout } from '@/context/LayoutProvider';
 import { useChat } from '@/context/ChatProvider';
 
 const navItems = [
-    { label: 'Overview',      href: '/dashboard',              icon: LayoutDashboard, section: 'main' },
-    { label: 'Trade Journal', href: '/positions',              icon: BookOpen,         section: 'main' },
-    { label: 'Watchlist',     href: '/watchlist',              icon: Star,             section: 'main' },
-    { label: 'Charts',        href: '/charts',                 icon: BarChart2,        section: 'main' },
-    { label: 'Strategy Lab',  href: '/strategy-lab',           icon: FlaskConical,     section: 'main' },
-    { label: 'Alerts',        href: '/alerts',                 icon: Bell,             section: 'main' },
-    { label: 'Banking',       href: '/banking',                icon: Wallet,           section: 'main' },
-    { label: 'Ask Plasma',    href: '/chat',                   icon: MessageSquare,    section: 'main', isChatToggle: true },
-    { label: 'Integrations',  href: '/settings/integrations',  icon: Plug,             section: 'settings' },
-    { label: 'Profile',       href: '/profile',                icon: User,             section: 'settings' },
+    { label: 'Overview',        href: '/dashboard',              icon: LayoutDashboard, section: 'main' },
+    { label: 'Strategies & P&L',href: '/positions',              icon: BookOpen,         section: 'main' },
+    { label: 'Options Chain',   href: '/options-chain',          icon: Layers,           section: 'main' },
+    { label: 'Watchlist',       href: '/watchlist',              icon: Star,             section: 'main' },
+    { label: 'Charts',          href: '/charts',                 icon: BarChart2,        section: 'main' },
+    { label: 'Strategy Lab',    href: '/strategy-lab',           icon: FlaskConical,     section: 'main' },
+    { label: 'Alerts',          href: '/alerts',                 icon: Bell,             section: 'main' },
+    { label: 'Banking',         href: '/banking',                icon: Wallet,           section: 'main' },
+    { label: 'Ask Plasma',      href: '/chat',                   icon: MessageSquare,    section: 'main', isChatToggle: true },
+    { label: 'Integrations',    href: '/settings/integrations',  icon: Plug,             section: 'settings' },
+    { label: 'Profile',         href: '/profile',                icon: User,             section: 'settings' },
+    { label: 'Support',         href: '/support',                icon: HelpCircle,       section: 'settings' },
 ];
 
 const sections = {
-    main: 'Core',
+    main: 'Trading',
     settings: 'Settings',
 };
 

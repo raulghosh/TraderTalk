@@ -193,6 +193,46 @@ export const TOOL_DEFINITIONS = [
             required: ['action'],
         },
     },
+    {
+        name: 'configure_workspace',
+        description: 'Create or modify a workspace with custom widgets. Use this when the user asks to create a workspace, add widgets (chart, options chain, P&L summary, positions, Greeks, watchlist, calendar), or manage their workspace layout. For example: "create a workspace for tech stocks with a chart and options chain".',
+        parameters: {
+            type: 'object',
+            properties: {
+                action: {
+                    type: 'string',
+                    enum: ['create', 'add_widget', 'remove_widget', 'list'],
+                    description: 'create = new workspace with optional widgets; add_widget = add widget to active workspace; remove_widget = remove widget; list = show current workspace layout',
+                },
+                workspaceName: { type: 'string', description: 'Name for the workspace. Required for create.' },
+                watchlist: {
+                    type: 'array',
+                    items: { type: 'string' },
+                    description: 'Symbols for the workspace watchlist. e.g. ["AAPL", "MSFT", "GOOGL"]',
+                },
+                widgets: {
+                    type: 'array',
+                    description: 'Widgets to add. Each has a type and optional config.',
+                    items: {
+                        type: 'object',
+                        properties: {
+                            type: {
+                                type: 'string',
+                                enum: ['chart', 'options-chain', 'pnl', 'positions', 'greeks', 'watchlist', 'calendar'],
+                                description: 'Widget type',
+                            },
+                            config: {
+                                type: 'object',
+                                description: 'Widget-specific config. chart: { symbol, timeframe }. options-chain: { symbol, dteMax }. positions: { filter }. pnl: { period }.',
+                            },
+                        },
+                        required: ['type'],
+                    },
+                },
+            },
+            required: ['action'],
+        },
+    },
 ];
 
 // ── Tool execution ─────────────────────────────────────────────────────
@@ -217,8 +257,75 @@ export async function executeTool(name, params, context = {}) {
             return getEconomicCalendar(params, context);
         case 'paper_trade':
             return await executePaperTrade(params);
+        case 'configure_workspace':
+            return configureWorkspace(params);
         default:
             return { error: `Unknown tool: ${name}` };
+    }
+}
+
+// ── configure_workspace ──────────────────────────────────────────────
+
+function configureWorkspace(params) {
+    const { action, workspaceName, watchlist, widgets } = params;
+
+    switch (action) {
+        case 'create': {
+            if (!workspaceName) return { error: 'workspaceName is required for create action.' };
+            const layout = (widgets || []).map((w, i) => ({
+                id: `w-${Date.now()}-${i}`,
+                type: w.type,
+                config: w.config || {},
+                position: { x: (i % 2) * 6, y: Math.floor(i / 2) * 4, w: 6, h: 4 },
+            }));
+            return {
+                action: {
+                    type: 'workspace',
+                    payload: {
+                        action: 'create',
+                        name: workspaceName,
+                        watchlist: watchlist || [],
+                        layout,
+                    },
+                },
+                result: `Created workspace "${workspaceName}" with ${layout.length} widget(s).`,
+            };
+        }
+        case 'add_widget': {
+            if (!widgets?.length) return { error: 'widgets array is required for add_widget action.' };
+            const newWidgets = widgets.map((w, i) => ({
+                id: `w-${Date.now()}-${i}`,
+                type: w.type,
+                config: w.config || {},
+            }));
+            return {
+                action: {
+                    type: 'workspace',
+                    payload: { action: 'add_widgets', widgets: newWidgets },
+                },
+                result: `Added ${newWidgets.length} widget(s) to the active workspace.`,
+            };
+        }
+        case 'remove_widget': {
+            return {
+                action: {
+                    type: 'workspace',
+                    payload: { action: 'remove_widget', widgetType: widgets?.[0]?.type },
+                },
+                result: `Removed widget from workspace.`,
+            };
+        }
+        case 'list': {
+            return {
+                action: {
+                    type: 'workspace',
+                    payload: { action: 'list' },
+                },
+                result: 'Listing current workspace layout. Check the workspace view for details.',
+            };
+        }
+        default:
+            return { error: `Unknown workspace action: ${action}` };
     }
 }
 
