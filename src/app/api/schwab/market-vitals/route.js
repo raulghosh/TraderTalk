@@ -145,7 +145,7 @@ export async function GET() {
         fetchMultplFundamentals(),
         schwabFetch('/marketdata/pricehistory?symbol=%24SPX&periodType=year&period=2&frequencyType=daily&frequency=1'),
         schwabFetch('/marketdata/quotes?symbols=%24SPX'),
-        schwabFetch('/marketdata/quotes?symbols=%24VIX.X,%24VVIX.X,%24SKEW.X'),
+        schwabFetch('/marketdata/quotes?symbols=%24VIX.X,%24VVIX.X,%24SKEW.X,%24VIX,%24VVIX,%24SKEW'),
     ]);
 
     // ── P/E and Dividend Yield (multpl.com) ──────────────────────────────
@@ -210,13 +210,22 @@ export async function GET() {
 
     if (volQuoteResult.status === 'fulfilled') {
         const q = volQuoteResult.value || {};
-        const extract = (sym) => {
-            const quote = q[sym]?.quote || {};
-            return quote.lastPrice || quote.closePrice || null;
+        // Schwab may return keys as "$VIX.X", "$VIX/X", "$VIX", or other variants
+        const extract = (...syms) => {
+            for (const sym of syms) {
+                const quote = q[sym]?.quote || q[sym]?.Quote || {};
+                const val = quote.lastPrice || quote.closePrice || quote.mark || quote.last || null;
+                if (val != null) return val;
+            }
+            return null;
         };
-        vix  = extract('$VIX.X');
-        vvix = extract('$VVIX.X');
-        skew = extract('$SKEW.X');
+        vix  = extract('$VIX.X',  '$VIX/X',  '$VIX',  'VIX');
+        vvix = extract('$VVIX.X', '$VVIX/X', '$VVIX', 'VVIX');
+        skew = extract('$SKEW.X', '$SKEW/X', '$SKEW', 'SKEW');
+        // Debug: log what keys Schwab actually returned
+        if (vix == null && vvix == null) {
+            console.warn('[MarketVitals] Vol quote keys returned:', Object.keys(q));
+        }
     } else {
         console.warn('[MarketVitals] Vol quotes failed (Schwab):', volQuoteResult.reason?.message);
     }

@@ -188,6 +188,9 @@ export function ChatProvider({ children }) {
             if (data.action?.type === 'workspace' && data.action?.payload) {
                 window.dispatchEvent(new CustomEvent('workspace-action', { detail: data.action.payload }));
             }
+            if (data.action?.type === 'account' && data.action?.payload) {
+                window.dispatchEvent(new CustomEvent('account-switch', { detail: data.action.payload }));
+            }
         } catch (err) {
             console.warn('[Chat] Gemini unavailable, using fallback:', err.message);
             responseText = generateFallbackResponse(text, liveContext, richContext);

@@ -4,7 +4,7 @@ import {
     DollarSign, TrendingUp, TrendingDown, Wallet,
     ArrowUpRight, ArrowDownRight, Clock, Activity, Zap,
     BarChart2, Lock, Unlock, Target, RefreshCw, AlertTriangle,
-    Calendar, Waves, Gauge, ChevronDown, ChevronRight, Layers, Shield,
+    Calendar, Waves, Gauge, ChevronDown, ChevronRight, Layers, Shield, ExternalLink,
 } from 'lucide-react';
 import { computeRealizedPnl, computeUnrealizedPnl, filterYtd } from '@/lib/pnlUtils';
 import { fearGreedColor } from '@/lib/fearGreed';
@@ -37,6 +37,8 @@ const ETF_PICKS = [
 export default function DashboardPage() {
     const { activeWorkspace } = useWorkspace();
     const [viewMode, setViewMode] = useState('default'); // 'default' | 'workspace'
+    const [allAccounts,  setAllAccounts]  = useState([]);  // raw Schwab account array
+    const [selectedAcctIdx, setSelectedAcctIdx] = useState('all'); // 'all' | index number
     const [accountData,  setAccountData]  = useState(null);
     const [positions,    setPositions]    = useState([]);
     const [transactions, setTransactions] = useState([]);  // local store trades
@@ -52,6 +54,8 @@ export default function DashboardPage() {
     const [syncError,    setSyncError]    = useState(null);
     const [strategies,   setStrategies]   = useState([]);
     const [expandedStrats, setExpandedStrats] = useState(new Set());
+    const [posGroupBy, setPosGroupBy] = useState('none'); // 'none' | 'underlying' | 'expiry' | 'underlying+expiry'
+    const [expandedGroups, setExpandedGroups] = useState(new Set());
 
     // (MTM + Cumulative P&L charts removed — focus on options analytics)
 
@@ -88,10 +92,12 @@ export default function DashboardPage() {
                 if (accountsRes.ok) {
                     const data = await accountsRes.json();
                     if (data && !data.error) {
-                        setAccountData(data);
                         const accts = Array.isArray(data) ? data : [data];
-                        const acct  = accts[0]?.securitiesAccount || accts[0] || {};
-                        setPositions(acct.positions || []);
+                        setAllAccounts(accts);
+                        setAccountData(data);
+                        // Merge positions from ALL accounts by default
+                        const allPositions = accts.flatMap(a => (a.securitiesAccount || a)?.positions || []);
+                        setPositions(allPositions);
                         setIsLive(true);
                     }
                 }
@@ -188,32 +194,126 @@ export default function DashboardPage() {
         fetchAll();
     }, []);
 
+    // ── account selection effect ──────────────────────────────────────────
+    useEffect(() => {
+        if (!allAccounts.length) return;
+        if (selectedAcctIdx === 'all') {
+            const allPos = allAccounts.flatMap(a => (a.securitiesAccount || a)?.positions || []);
+            setPositions(allPos);
+        } else {
+            const acct = allAccounts[selectedAcctIdx]?.securitiesAccount || allAccounts[selectedAcctIdx] || {};
+            setPositions(acct.positions || []);
+        }
+    }, [selectedAcctIdx, allAccounts]);
+
+    // ── account labels for dropdown ─────────────────────────────────────
+    const accountOptions = useMemo(() => {
+        return allAccounts.map((a, i) => {
+            const sa = a.securitiesAccount || a;
+            const typeLabels = {
+                INDIVIDUAL: 'Individual', JOINT: 'Joint', ROTH_IRA: 'Roth IRA',
+                TRADITIONAL_IRA: 'Traditional IRA', ROLLOVER_IRA: 'Rollover IRA',
+                SEP_IRA: 'SEP IRA', TRUST: 'Trust', CUSTODIAL: 'Custodial',
+            };
+            const label = typeLabels[sa.type] || sa.type || `Account ${i + 1}`;
+            const num = sa.accountNumber ? `···${sa.accountNumber.slice(-4)}` : '';
+            return { idx: i, label: num ? `${label} ${num}` : label };
+        });
+    }, [allAccounts]);
+
+    // ── listen for account-switch events from chat ──────────────────────
+    useEffect(() => {
+        const handler = (e) => {
+            const { accountType, accountIndex } = e.detail || {};
+            if (accountIndex === 'all' || accountIndex === -1) {
+                setSelectedAcctIdx('all');
+            } else if (typeof accountIndex === 'number' && allAccounts[accountIndex]) {
+                setSelectedAcctIdx(accountIndex);
+            } else if (accountType) {
+                const match = allAccounts.findIndex(a => {
+                    const sa = a.securitiesAccount || a;
+                    return sa.type?.toUpperCase() === accountType.toUpperCase();
+                });
+                if (match >= 0) setSelectedAcctIdx(match);
+            }
+        };
+        window.addEventListener('account-switch', handler);
+        return () => window.removeEventListener('account-switch', handler);
+    }, [allAccounts]);
+
     // ── balances ────────────────────────────────────────────────────────
     const balances = useMemo(() => {
-        if (!accountData) return null;
-        const accts = Array.isArray(accountData) ? accountData : [accountData];
-        const acct  = accts[0]?.securitiesAccount || accts[0] || {};
-        const bal   = acct.currentBalances || acct.initialBalances || {};
-        return {
-            equity:           bal.liquidationValue || bal.equity || 0,
-            cashBalance:      bal.cashBalance || bal.availableFunds || 0,
-            marginUsed:       Math.abs(bal.marginBalance || 0),
-            longMarketValue:  bal.longMarketValue  || 0,
-            shortMarketValue: bal.shortMarketValue || 0,
+        if (!allAccounts.length) return null;
+        const sumBal = (accts) => {
+            const result = { equity: 0, cashBalance: 0, marginUsed: 0, longMarketValue: 0, shortMarketValue: 0 };
+            accts.forEach(a => {
+                const sa = a.securitiesAccount || a;
+                const bal = sa.currentBalances || sa.initialBalances || {};
+                result.equity           += bal.liquidationValue || bal.equity || 0;
+                result.cashBalance      += bal.cashBalance || bal.availableFunds || 0;
+                result.marginUsed       += Math.abs(bal.marginBalance || 0);
+                result.longMarketValue  += bal.longMarketValue  || 0;
+                result.shortMarketValue += bal.shortMarketValue || 0;
+            });
+            return result;
         };
-    }, [accountData]);
+        if (selectedAcctIdx === 'all') return sumBal(allAccounts);
+        return sumBal([allAccounts[selectedAcctIdx]]);
+    }, [allAccounts, selectedAcctIdx]);
 
     // ── live positions for table ─────────────────────────────────────
-    const livePositions = useMemo(() => positions.map(p => ({
-        symbol:      p.instrument?.symbol || 'N/A',
-        type:        p.instrument?.assetType || 'EQUITY',
-        description: p.instrument?.description || p.instrument?.symbol || '',
-        quantity:    p.longQuantity || -(p.shortQuantity || 0),
-        avgPrice:    p.averagePrice || 0,
-        marketValue: p.marketValue  || 0,
-        dayPnl:      p.currentDayProfitLoss || 0,
-        dayPnlPct:   p.currentDayProfitLossPercentage || 0,
-    })), [positions]);
+    const livePositions = useMemo(() => positions.map(p => {
+        const symbol = p.instrument?.symbol || 'N/A';
+        const parsed = parseOptionSymbol(symbol);
+        return {
+            symbol,
+            type:        p.instrument?.assetType || 'EQUITY',
+            description: p.instrument?.description || p.instrument?.symbol || '',
+            quantity:    p.longQuantity || -(p.shortQuantity || 0),
+            avgPrice:    p.averagePrice || 0,
+            marketValue: p.marketValue  || 0,
+            dayPnl:      p.currentDayProfitLoss || 0,
+            dayPnlPct:   p.currentDayProfitLossPercentage || 0,
+            underlying:    parsed?.underlying || symbol,
+            expiryKey:     parsed ? `${parsed.year}-${String(parsed.month).padStart(2,'0')}-${String(parsed.day).padStart(2,'0')}` : 'equity',
+            expiryDisplay: parsed?.expiryStr || 'Equity',
+        };
+    }), [positions]);
+
+    // ── position grouping ─────────────────────────────────────────────
+    const groupedPositions = useMemo(() => {
+        if (posGroupBy === 'none') return null;
+        const groups = new Map();
+        livePositions.forEach(p => {
+            const key = posGroupBy === 'underlying' ? p.underlying
+                      : posGroupBy === 'expiry'     ? p.expiryKey
+                      : `${p.underlying}|${p.expiryKey}`;
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(p);
+        });
+        return Array.from(groups.entries())
+            .sort(([a], [b]) => {
+                if (posGroupBy === 'underlying') return a.localeCompare(b);
+                if (posGroupBy === 'expiry') {
+                    if (a === 'equity') return 1; if (b === 'equity') return -1;
+                    return a.localeCompare(b);
+                }
+                const [aU, aE] = a.split('|'), [bU, bE] = b.split('|');
+                if (aU !== bU) return aU.localeCompare(bU);
+                if (aE === 'equity') return 1; if (bE === 'equity') return -1;
+                return aE.localeCompare(bE);
+            })
+            .map(([key, posns]) => {
+                const label = posGroupBy === 'underlying' ? key
+                    : posGroupBy === 'expiry' ? (key === 'equity' ? 'Equities' : `Exp ${key}`)
+                    : (() => { const [u, e] = key.split('|'); return e === 'equity' ? u : `${u} · ${e}`; })();
+                return {
+                    key, label, posns,
+                    totalMktValue: posns.reduce((s, p) => s + p.marketValue, 0),
+                    totalDayPnl:   posns.reduce((s, p) => s + p.dayPnl, 0),
+                };
+            });
+    }, [livePositions, posGroupBy]);
 
     const totalDayPnl = livePositions.reduce((s, p) => s + p.dayPnl, 0);
 
@@ -316,7 +416,26 @@ export default function DashboardPage() {
             {/* Header */}
             <div className="page-header">
                 <div>
-                    <h1 className="page-title">Account Overview</h1>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 4 }}>
+                        <h1 className="page-title" style={{ margin: 0 }}>Account Overview</h1>
+                        {accountOptions.length > 1 && (
+                            <select
+                                value={selectedAcctIdx}
+                                onChange={e => setSelectedAcctIdx(e.target.value === 'all' ? 'all' : parseInt(e.target.value))}
+                                style={{
+                                    fontSize: 12, padding: '4px 10px', borderRadius: 'var(--radius-sm)',
+                                    background: 'var(--bg-tertiary)', color: 'var(--text-primary)',
+                                    border: '1px solid var(--border-subtle)', cursor: 'pointer', outline: 'none',
+                                    fontWeight: 600,
+                                }}
+                            >
+                                <option value="all">All Accounts ({allAccounts.length})</option>
+                                {accountOptions.map(o => (
+                                    <option key={o.idx} value={o.idx}>{o.label}</option>
+                                ))}
+                            </select>
+                        )}
+                    </div>
                     <p className="page-subtitle">
                         {new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
                         <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 4, color: '#10b981', fontSize: 11, fontWeight: 600 }}>
@@ -347,7 +466,7 @@ export default function DashboardPage() {
             </div>
             {/* View Toggle: Default ↔ Workspace */}
             {activeWorkspace?.layout?.length > 0 && (
-                <div style={{ display: 'flex', gap: 4, marginBottom: 12 }}>
+                <div style={{ display: 'flex', gap: 4, marginBottom: 12, alignItems: 'center' }}>
                     <button
                         className={`btn-secondary${viewMode === 'default' ? ' active' : ''}`}
                         onClick={() => setViewMode('default')}
@@ -362,6 +481,29 @@ export default function DashboardPage() {
                     >
                         Workspace View
                     </button>
+                    <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+                        <a
+                            href="/workspace"
+                            style={{ fontSize: 11, color: 'var(--accent-primary)', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 4 }}
+                        >
+                            Full Workspace Page →
+                        </a>
+                        <button
+                            onClick={() => {
+                                const url = `${window.location.origin}/workspace?id=${activeWorkspace?.id}`;
+                                window.open(url, `workspace-${activeWorkspace?.id}`, 'width=1200,height=800');
+                            }}
+                            title="Open workspace in new window"
+                            style={{
+                                padding: '3px 8px', fontSize: 11, background: 'transparent',
+                                border: '1px solid var(--border-subtle)', borderRadius: 4,
+                                color: 'var(--text-muted)', cursor: 'pointer',
+                                display: 'flex', alignItems: 'center', gap: 3,
+                            }}
+                        >
+                            <ExternalLink size={11} /> Pop out
+                        </button>
+                    </div>
                 </div>
             )}
 
@@ -433,7 +575,7 @@ export default function DashboardPage() {
                     accent="#10b981" />
             </div>
 
-            {/* ── Current Positions (Strategy-Grouped) ────────────── */}
+            {/* ── Current Positions ────────────────────────────────── */}
             <div style={{ marginBottom: 'var(--space-lg)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 'var(--space-md)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -443,24 +585,99 @@ export default function DashboardPage() {
                         </span>
                         <span className="badge badge-green">{livePositions.length} open</span>
                     </div>
-                    {portfolioRisk && (
-                        <div style={{ display: 'flex', gap: 16, fontSize: 11 }}>
-                            <span style={{ color: 'var(--text-muted)' }}>
-                                <Shield size={11} style={{ marginRight: 3, verticalAlign: -1 }} />
-                                {portfolioRisk.count} {portfolioRisk.count === 1 ? 'strategy' : 'strategies'}
-                            </span>
-                            <span style={{ color: portfolioRisk.theta >= 0 ? '#10b981' : '#ef4444' }}>
-                                {'\u0398'} ${portfolioRisk.theta.toFixed(0)}/day
-                            </span>
-                            <span style={{ color: 'var(--text-secondary)' }}>
-                                {'\u0394'} {portfolioRisk.delta.toFixed(1)}
-                            </span>
-                        </div>
-                    )}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                        {portfolioRisk && posGroupBy === 'none' && (
+                            <div style={{ display: 'flex', gap: 16, fontSize: 11 }}>
+                                <span style={{ color: 'var(--text-muted)' }}>
+                                    <Shield size={11} style={{ marginRight: 3, verticalAlign: -1 }} />
+                                    {portfolioRisk.count} {portfolioRisk.count === 1 ? 'strategy' : 'strategies'}
+                                </span>
+                                <span style={{ color: portfolioRisk.theta >= 0 ? '#10b981' : '#ef4444' }}>
+                                    {'\u0398'} ${portfolioRisk.theta.toFixed(0)}/day
+                                </span>
+                                <span style={{ color: 'var(--text-secondary)' }}>
+                                    {'\u0394'} {portfolioRisk.delta.toFixed(1)}
+                                </span>
+                            </div>
+                        )}
+                        <select
+                            value={posGroupBy}
+                            onChange={e => { setPosGroupBy(e.target.value); setExpandedGroups(new Set()); }}
+                            style={{
+                                fontSize: 11, padding: '3px 8px', borderRadius: 'var(--radius-sm)',
+                                background: 'var(--bg-tertiary)', color: 'var(--text-secondary)',
+                                border: '1px solid var(--border-subtle)', cursor: 'pointer', outline: 'none',
+                            }}
+                        >
+                            <option value="none">Strategy view</option>
+                            <option value="underlying">Group by underlying</option>
+                            <option value="expiry">Group by expiry</option>
+                            <option value="underlying+expiry">Underlying + expiry</option>
+                        </select>
+                    </div>
                 </div>
 
-                {/* Strategy cards */}
-                {strategyCards.map(strat => {
+                {/* Grouped view */}
+                {groupedPositions && groupedPositions.map(grp => {
+                    const isOpen = expandedGroups.has(grp.key);
+                    return (
+                        <div key={grp.key} className="card" style={{ marginBottom: 'var(--space-sm)', overflow: 'hidden' }}>
+                            <div
+                                style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', cursor: 'pointer' }}
+                                onClick={() => setExpandedGroups(prev => {
+                                    const next = new Set(prev);
+                                    next.has(grp.key) ? next.delete(grp.key) : next.add(grp.key);
+                                    return next;
+                                })}
+                            >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                    {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                                    <span style={{ fontWeight: 600, fontSize: 13, color: 'var(--text-primary)' }}>{grp.label}</span>
+                                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{grp.posns.length} position{grp.posns.length !== 1 ? 's' : ''}</span>
+                                </div>
+                                <div style={{ display: 'flex', gap: 16, fontSize: 11 }}>
+                                    <span style={{ color: 'var(--text-secondary)' }}>
+                                        {grp.totalMktValue >= 0 ? '' : '-'}{fmtMoney(grp.totalMktValue)}
+                                    </span>
+                                    <span className={grp.totalDayPnl >= 0 ? 'stat-positive' : 'stat-negative'}>
+                                        {grp.totalDayPnl >= 0 ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
+                                        {fmtPnl(grp.totalDayPnl, 2)} day
+                                    </span>
+                                </div>
+                            </div>
+                            {isOpen && (
+                                <table className="data-table" style={{ marginTop: 0 }}>
+                                    <thead>
+                                        <tr><th>Symbol</th><th>Description</th><th>Qty</th><th>Avg Price</th><th>Mkt Value</th><th>Day P&L</th></tr>
+                                    </thead>
+                                    <tbody>
+                                        {grp.posns.map((p, i) => (
+                                            <tr key={i}>
+                                                <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>
+                                                    {p.symbol.length > 10 ? p.symbol.substring(0, 6).trim() : p.symbol}
+                                                </td>
+                                                <td style={{ fontSize: 11, color: 'var(--text-muted)', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.description}</td>
+                                                <td style={{ fontSize: 12 }}>{p.quantity}</td>
+                                                <td style={{ fontSize: 12 }}>${p.avgPrice.toFixed(2)}</td>
+                                                <td style={{ fontSize: 12 }}>${p.marketValue.toLocaleString(undefined, { maximumFractionDigits: 0 })}</td>
+                                                <td className={p.dayPnl >= 0 ? 'stat-positive' : 'stat-negative'}>
+                                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 12 }}>
+                                                        {p.dayPnl >= 0 ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
+                                                        {fmtPnl(p.dayPnl, 2)}
+                                                        <span style={{ fontSize: 10, opacity: 0.7 }}>({p.dayPnlPct >= 0 ? '+' : ''}{p.dayPnlPct.toFixed(2)}%)</span>
+                                                    </span>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            )}
+                        </div>
+                    );
+                })}
+
+                {/* Strategy cards (default view) */}
+                {!groupedPositions && strategyCards.map(strat => {
                     const isExpanded = expandedStrats.has(strat.id);
                     const typeColors = {
                         'Iron Condor': '#f59e0b', 'Call Spread': '#3b82f6', 'Put Spread': '#3b82f6',
@@ -555,8 +772,8 @@ export default function DashboardPage() {
                     );
                 })}
 
-                {/* Ungrouped positions */}
-                {ungroupedPositions.length > 0 && (
+                {/* Ungrouped positions (default view only) */}
+                {!groupedPositions && ungroupedPositions.length > 0 && (
                     <div className="card">
                         <div className="card-header">
                             <span className="card-title" style={{ fontSize: 12 }}>

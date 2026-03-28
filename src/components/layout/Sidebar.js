@@ -6,7 +6,7 @@ import {
     LayoutDashboard, MessageSquare, BookOpen, Plug,
     Plus, ChevronDown, ChevronLeft, ChevronRight,
     FolderOpen, Star, BarChart2, Bell, Wallet, User, FlaskConical,
-    Layers, HelpCircle
+    Layers, HelpCircle, LayoutGrid
 } from 'lucide-react';
 import { useWorkspace } from '@/context/WorkspaceProvider';
 import { useLayout } from '@/context/LayoutProvider';
@@ -21,6 +21,7 @@ const navItems = [
     { label: 'Strategy Lab',    href: '/strategy-lab',           icon: FlaskConical,     section: 'main' },
     { label: 'Alerts',          href: '/alerts',                 icon: Bell,             section: 'main' },
     { label: 'Banking',         href: '/banking',                icon: Wallet,           section: 'main' },
+    { label: 'Workspaces',      href: '/workspace',              icon: LayoutGrid,       section: 'main' },
     { label: 'Ask Plasma',      href: '/chat',                   icon: MessageSquare,    section: 'main', isChatToggle: true },
     { label: 'Integrations',    href: '/settings/integrations',  icon: Plug,             section: 'settings' },
     { label: 'Profile',         href: '/profile',                icon: User,             section: 'settings' },

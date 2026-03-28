@@ -233,6 +233,21 @@ export const TOOL_DEFINITIONS = [
             required: ['action'],
         },
     },
+    {
+        name: 'switch_account',
+        description: 'Switch the active brokerage account view. Use when the user asks to switch to their Individual, Roth IRA, Traditional IRA, or combined view. For example: "switch to my Roth IRA", "show all accounts", "show my individual account".',
+        parameters: {
+            type: 'object',
+            properties: {
+                accountType: {
+                    type: 'string',
+                    enum: ['INDIVIDUAL', 'ROTH_IRA', 'TRADITIONAL_IRA', 'ROLLOVER_IRA', 'JOINT', 'ALL'],
+                    description: 'Account type to switch to. Use ALL for combined view across all accounts.',
+                },
+            },
+            required: ['accountType'],
+        },
+    },
 ];
 
 // ── Tool execution ─────────────────────────────────────────────────────
@@ -259,6 +274,8 @@ export async function executeTool(name, params, context = {}) {
             return await executePaperTrade(params);
         case 'configure_workspace':
             return configureWorkspace(params);
+        case 'switch_account':
+            return switchAccount(params);
         default:
             return { error: `Unknown tool: ${name}` };
     }
@@ -327,6 +344,27 @@ function configureWorkspace(params) {
         default:
             return { error: `Unknown workspace action: ${action}` };
     }
+}
+
+// ── switch_account ────────────────────────────────────────────────────
+
+function switchAccount(params) {
+    const { accountType } = params;
+    const labels = {
+        INDIVIDUAL: 'Individual', ROTH_IRA: 'Roth IRA', TRADITIONAL_IRA: 'Traditional IRA',
+        ROLLOVER_IRA: 'Rollover IRA', JOINT: 'Joint', ALL: 'All Accounts',
+    };
+    const label = labels[accountType] || accountType;
+    return {
+        action: {
+            type: 'account',
+            payload: {
+                accountType: accountType === 'ALL' ? null : accountType,
+                accountIndex: accountType === 'ALL' ? 'all' : undefined,
+            },
+        },
+        result: `Switched dashboard to ${label} view. The positions and balances now reflect your ${label} account.`,
+    };
 }
 
 // ── calculate_greeks ───────────────────────────────────────────────────
