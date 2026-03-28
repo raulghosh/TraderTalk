@@ -45,12 +45,15 @@ export function computeRealizedPnl(transactions) {
     for (const tx of sorted) {
         const txMs = +new Date(tx.tradeDate || tx.transactionDate);
 
-        for (const item of (tx.transferItems || [])) {
+        // Support both raw Schwab shape (transferItems[].instrument) and our store shape (legs[])
+        const items = tx.transferItems || tx.legs || [];
+        for (const item of items) {
             const inst  = item.instrument || {};
-            const sym   = inst.symbol;
+            // In our store format, symbol/assetType are directly on the item
+            const sym   = inst.symbol || item.symbol;
             if (!sym) continue;
 
-            const assetType = inst.assetType || 'EQUITY';
+            const assetType = inst.assetType || item.assetType || 'EQUITY';
             const instr     = (item.instruction || '').toUpperCase();
             const qty       = Math.abs(item.amount  || 0);
             const price     = Math.abs(item.price   || 0);
@@ -103,9 +106,89 @@ function _accumulate(result, assetType, pnl, days) {
     else if (assetType === 'OPTION')  result.options += pnl;
     else if (assetType === 'FUTURE')  result.futures += pnl;
 
-    // Options/Futures are always short-term by IRS rules
-    if (!isOptionsOrFutures(assetType) && days > 365) result.ltcg += pnl;
-    else result.stcg += pnl;
+    // Section 1256 contracts (futures, broad-based index options like SPX/NDX/RUT):
+    //   60% LTCG / 40% STCG regardless of holding period
+    if (assetType === 'FUTURE') {
+        result.ltcg += pnl * 0.6;
+        result.stcg += pnl * 0.4;
+    } else if (assetType === 'EQUITY' && days > 365) {
+        result.ltcg += pnl;
+    } else {
+        // All equity options are STCG; equities held < 1 year are STCG
+        result.stcg += pnl;
+    }
+}
+
+/**
+ * Compute daily realized P&L time-series using FIFO matching.
+ * Returns [{ date: 'YYYY-MM-DD', pnl: number, cumulative: number }] sorted ascending.
+ */
+export function computeDailyRealizedPnl(transactions) {
+    const longLots  = {};
+    const shortLots = {};
+    const dailyMap  = {};  // 'YYYY-MM-DD' → number
+
+    const sorted = [...transactions].sort(
+        (a, b) => +new Date(a.tradeDate || a.transactionDate)
+                - +new Date(b.tradeDate || b.transactionDate)
+    );
+
+    for (const tx of sorted) {
+        const txMs  = +new Date(tx.tradeDate || tx.transactionDate);
+        const dateKey = (tx.tradeDate || tx.transactionDate || '').split('T')[0];
+        if (!dateKey) continue;
+
+        const items = tx.transferItems || tx.legs || [];
+        for (const item of items) {
+            const inst  = item.instrument || {};
+            const sym   = inst.symbol || item.symbol;
+            if (!sym) continue;
+
+            const assetType = inst.assetType || item.assetType || 'EQUITY';
+            const instr     = (item.instruction || '').toUpperCase();
+            const qty       = Math.abs(item.amount || 0);
+            const price     = Math.abs(item.price  || 0);
+            const mult      = multiplierFor(assetType);
+
+            if (!qty || !price) continue;
+
+            if (OPEN_LONG.has(instr)) {
+                (longLots[sym] = longLots[sym] || []).push({ qty, price, dateMs: txMs, assetType });
+            } else if (OPEN_SHORT.has(instr)) {
+                (shortLots[sym] = shortLots[sym] || []).push({ qty, price, dateMs: txMs, assetType });
+            } else if (CLOSE_LONG.has(instr)) {
+                let rem = qty;
+                const lots = longLots[sym] || [];
+                while (rem > 0 && lots.length > 0) {
+                    const lot = lots[0];
+                    const used = Math.min(rem, lot.qty);
+                    const pnl  = (price - lot.price) * used * mult;
+                    dailyMap[dateKey] = (dailyMap[dateKey] || 0) + pnl;
+                    lot.qty -= used; rem -= used;
+                    if (lot.qty <= 0) lots.shift();
+                }
+            } else if (CLOSE_SHORT.has(instr)) {
+                let rem = qty;
+                const lots = shortLots[sym] || [];
+                while (rem > 0 && lots.length > 0) {
+                    const lot = lots[0];
+                    const used = Math.min(rem, lot.qty);
+                    const pnl  = (lot.price - price) * used * mult;
+                    dailyMap[dateKey] = (dailyMap[dateKey] || 0) + pnl;
+                    lot.qty -= used; rem -= used;
+                    if (lot.qty <= 0) lots.shift();
+                }
+            }
+        }
+    }
+
+    // Convert to sorted array with running cumulative
+    const days = Object.keys(dailyMap).sort();
+    let cum = 0;
+    return days.map(date => {
+        cum += dailyMap[date];
+        return { date, pnl: Math.round(dailyMap[date] * 100) / 100, cumulative: Math.round(cum * 100) / 100 };
+    });
 }
 
 /**

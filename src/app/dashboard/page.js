@@ -4,10 +4,13 @@ import {
     DollarSign, TrendingUp, TrendingDown, Wallet,
     ArrowUpRight, ArrowDownRight, Clock, Activity, Zap,
     BarChart2, Lock, Unlock, Target, RefreshCw, AlertTriangle,
-    Calendar, Waves, Gauge,
+    Calendar, Waves, Gauge, ChevronDown, ChevronRight, Layers, Shield, ExternalLink,
 } from 'lucide-react';
 import { computeRealizedPnl, computeUnrealizedPnl, filterYtd } from '@/lib/pnlUtils';
 import { fearGreedColor } from '@/lib/fearGreed';
+import { parseOptionSymbol, aggregateGreeks, strategyRiskSummary } from '@/lib/optionUtils';
+import { useWorkspace } from '@/context/WorkspaceProvider';
+import WorkspaceCanvas from '@/components/workspace/WorkspaceCanvas';
 
 // ── helpers ──────────────────────────────────────────────────────────────
 
@@ -19,45 +22,42 @@ function fmtPnl(v, decimals = 0) {
     return `${sign}${v < 0 ? '-' : ''}${fmtMoney(v, decimals)}`;
 }
 
-/**
- * Build daily P&L from raw Schwab transactions.
- * Each transaction's netAmount contributes to the day it was traded.
- * Returns [ { date: 'YYYY-MM-DD', pnl: number, cumulative: number } ] sorted ascending.
- */
-function buildDailyPnl(transactions) {
-    const daily = {};
-    for (const tx of transactions) {
-        const d = (tx.tradeDate || tx.transactionDate || '').split('T')[0];
-        if (!d) continue;
-        daily[d] = (daily[d] || 0) + (tx.netAmount || 0);
-    }
-
-    const sorted = Object.entries(daily)
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([date, pnl]) => ({ date, pnl }));
-
-    let cum = 0;
-    return sorted.map(row => { cum += row.pnl; return { ...row, cumulative: cum }; });
-}
+// ETF recommendations — cheapest by category (static data, AI recs coming soon)
+const ETF_PICKS = [
+    { category: 'S&P 500',       symbol: 'VOO',  name: 'Vanguard S&P 500 ETF',            er: '0.03%', trackingError: '0.02%', aum: '$560B' },
+    { category: 'S&P 500',       symbol: 'SPLG', name: 'SPDR Portfolio S&P 500 ETF',       er: '0.02%', trackingError: '0.03%', aum: '$45B' },
+    { category: 'NASDAQ 100',    symbol: 'QQQM', name: 'Invesco NASDAQ 100 ETF',           er: '0.15%', trackingError: '0.04%', aum: '$33B' },
+    { category: 'Russell 2000',  symbol: 'VTWO', name: 'Vanguard Russell 2000 ETF',        er: '0.10%', trackingError: '0.05%', aum: '$12B' },
+    { category: 'Semiconductors',symbol: 'SMH',  name: 'VanEck Semiconductor ETF',         er: '0.35%', trackingError: '0.08%', aum: '$23B' },
+    { category: 'Semiconductors',symbol: 'SOXX', name: 'iShares Semiconductor ETF',        er: '0.35%', trackingError: '0.09%', aum: '$16B' },
+];
 
 // ── main ─────────────────────────────────────────────────────────────────
 
 export default function DashboardPage() {
+    const { activeWorkspace } = useWorkspace();
+    const [viewMode, setViewMode] = useState('default'); // 'default' | 'workspace'
+    const [allAccounts,  setAllAccounts]  = useState([]);  // raw Schwab account array
+    const [selectedAcctIdx, setSelectedAcctIdx] = useState('all'); // 'all' | index number
     const [accountData,  setAccountData]  = useState(null);
     const [positions,    setPositions]    = useState([]);
     const [transactions, setTransactions] = useState([]);  // local store trades
-    const [liveTransactions, setLiveTx]  = useState([]);  // recent from Schwab (for table)
+    const [liveTransactions, setLiveTx]  = useState([]);  // for P&L fallback only
+    const [watchlistItems, setWatchlist] = useState([]);
+    const [etfQuotes,      setEtfQuotes] = useState({});
     const [isLive,       setIsLive]       = useState(false);
     const [loading,      setLoading]      = useState(true);
     const [lastSyncAt,   setLastSyncAt]   = useState(null);
     const [todayMeta,    setTodayMeta]    = useState(null);
+    const [marketVitals, setMarketVitals] = useState(null);
     const [syncing,      setSyncing]      = useState(false);
     const [syncError,    setSyncError]    = useState(null);
+    const [strategies,   setStrategies]   = useState([]);
+    const [expandedStrats, setExpandedStrats] = useState(new Set());
+    const [posGroupBy, setPosGroupBy] = useState('none'); // 'none' | 'underlying' | 'expiry' | 'underlying+expiry'
+    const [expandedGroups, setExpandedGroups] = useState(new Set());
 
-    const mtmChartRef  = useRef(null);
-    const cumChartRef  = useRef(null);
-    const mtmChart     = useRef(null);
-    const cumChart     = useRef(null);
+    // (MTM + Cumulative P&L charts removed — focus on options analytics)
 
     // ── sync trades ───────────────────────────────────────────────────
     async function syncTrades() {
@@ -92,10 +92,12 @@ export default function DashboardPage() {
                 if (accountsRes.ok) {
                     const data = await accountsRes.json();
                     if (data && !data.error) {
-                        setAccountData(data);
                         const accts = Array.isArray(data) ? data : [data];
-                        const acct  = accts[0]?.securitiesAccount || accts[0] || {};
-                        setPositions(acct.positions || []);
+                        setAllAccounts(accts);
+                        setAccountData(data);
+                        // Merge positions from ALL accounts by default
+                        const allPositions = accts.flatMap(a => (a.securitiesAccount || a)?.positions || []);
+                        setPositions(allPositions);
                         setIsLive(true);
                     }
                 }
@@ -141,13 +143,46 @@ export default function DashboardPage() {
                     }
                 } catch {}
 
-                // Fetch today's market context metadata
+                // Fetch today's market context metadata + market vitals in parallel
                 try {
                     const todayStr = new Date().toISOString().split('T')[0];
-                    const metaRes  = await fetch(`/api/metadata?date=${todayStr}`);
+                    const [metaRes, vitalsRes] = await Promise.all([
+                        fetch(`/api/metadata?date=${todayStr}`),
+                        fetch('/api/schwab/market-vitals'),
+                    ]);
                     if (metaRes.ok) {
                         const metaData = await metaRes.json();
                         setTodayMeta(metaData.metadata || null);
+                    }
+                    if (vitalsRes.ok) {
+                        const vitalsData = await vitalsRes.json();
+                        if (!vitalsData.error) setMarketVitals(vitalsData);
+                    }
+                } catch {}
+
+                // Fetch open strategies
+                try {
+                    const stratRes = await fetch('/api/strategies?status=open');
+                    if (stratRes.ok) {
+                        const sd = await stratRes.json();
+                        setStrategies(sd.strategies || sd || []);
+                    }
+                } catch {}
+
+                // Fetch watchlist + ETF quotes in parallel
+                try {
+                    const etfSymbols = [...new Set(ETF_PICKS.map(e => e.symbol))].join(',');
+                    const [wlRes, etfRes] = await Promise.all([
+                        fetch('/api/watchlist'),
+                        fetch(`/api/schwab/quotes?symbols=${encodeURIComponent(etfSymbols)}`),
+                    ]);
+                    if (wlRes.ok) {
+                        const wl = await wlRes.json();
+                        setWatchlist(wl.items || []);
+                    }
+                    if (etfRes.ok) {
+                        const eq = await etfRes.json();
+                        setEtfQuotes(eq || {});
                     }
                 } catch {}
             } catch (err) {
@@ -159,34 +194,171 @@ export default function DashboardPage() {
         fetchAll();
     }, []);
 
+    // ── account selection effect ──────────────────────────────────────────
+    useEffect(() => {
+        if (!allAccounts.length) return;
+        if (selectedAcctIdx === 'all') {
+            const allPos = allAccounts.flatMap(a => (a.securitiesAccount || a)?.positions || []);
+            setPositions(allPos);
+        } else {
+            const acct = allAccounts[selectedAcctIdx]?.securitiesAccount || allAccounts[selectedAcctIdx] || {};
+            setPositions(acct.positions || []);
+        }
+    }, [selectedAcctIdx, allAccounts]);
+
+    // ── account labels for dropdown ─────────────────────────────────────
+    const accountOptions = useMemo(() => {
+        return allAccounts.map((a, i) => {
+            const sa = a.securitiesAccount || a;
+            const typeLabels = {
+                INDIVIDUAL: 'Individual', JOINT: 'Joint', ROTH_IRA: 'Roth IRA',
+                TRADITIONAL_IRA: 'Traditional IRA', ROLLOVER_IRA: 'Rollover IRA',
+                SEP_IRA: 'SEP IRA', TRUST: 'Trust', CUSTODIAL: 'Custodial',
+            };
+            const label = typeLabels[sa.type] || sa.type || `Account ${i + 1}`;
+            const num = sa.accountNumber ? `···${sa.accountNumber.slice(-4)}` : '';
+            return { idx: i, label: num ? `${label} ${num}` : label };
+        });
+    }, [allAccounts]);
+
+    // ── listen for account-switch events from chat ──────────────────────
+    useEffect(() => {
+        const handler = (e) => {
+            const { accountType, accountIndex } = e.detail || {};
+            if (accountIndex === 'all' || accountIndex === -1) {
+                setSelectedAcctIdx('all');
+            } else if (typeof accountIndex === 'number' && allAccounts[accountIndex]) {
+                setSelectedAcctIdx(accountIndex);
+            } else if (accountType) {
+                const match = allAccounts.findIndex(a => {
+                    const sa = a.securitiesAccount || a;
+                    return sa.type?.toUpperCase() === accountType.toUpperCase();
+                });
+                if (match >= 0) setSelectedAcctIdx(match);
+            }
+        };
+        window.addEventListener('account-switch', handler);
+        return () => window.removeEventListener('account-switch', handler);
+    }, [allAccounts]);
+
     // ── balances ────────────────────────────────────────────────────────
     const balances = useMemo(() => {
-        if (!accountData) return null;
-        const accts = Array.isArray(accountData) ? accountData : [accountData];
-        const acct  = accts[0]?.securitiesAccount || accts[0] || {};
-        const bal   = acct.currentBalances || acct.initialBalances || {};
-        return {
-            equity:           bal.liquidationValue || bal.equity || 0,
-            cashBalance:      bal.cashBalance || bal.availableFunds || 0,
-            marginUsed:       Math.abs(bal.marginBalance || 0),
-            longMarketValue:  bal.longMarketValue  || 0,
-            shortMarketValue: bal.shortMarketValue || 0,
+        if (!allAccounts.length) return null;
+        const sumBal = (accts) => {
+            const result = { equity: 0, cashBalance: 0, marginUsed: 0, longMarketValue: 0, shortMarketValue: 0 };
+            accts.forEach(a => {
+                const sa = a.securitiesAccount || a;
+                const bal = sa.currentBalances || sa.initialBalances || {};
+                result.equity           += bal.liquidationValue || bal.equity || 0;
+                result.cashBalance      += bal.cashBalance || bal.availableFunds || 0;
+                result.marginUsed       += Math.abs(bal.marginBalance || 0);
+                result.longMarketValue  += bal.longMarketValue  || 0;
+                result.shortMarketValue += bal.shortMarketValue || 0;
+            });
+            return result;
         };
-    }, [accountData]);
+        if (selectedAcctIdx === 'all') return sumBal(allAccounts);
+        return sumBal([allAccounts[selectedAcctIdx]]);
+    }, [allAccounts, selectedAcctIdx]);
 
     // ── live positions for table ─────────────────────────────────────
-    const livePositions = useMemo(() => positions.map(p => ({
-        symbol:      p.instrument?.symbol || 'N/A',
-        type:        p.instrument?.assetType || 'EQUITY',
-        description: p.instrument?.description || p.instrument?.symbol || '',
-        quantity:    p.longQuantity || -(p.shortQuantity || 0),
-        avgPrice:    p.averagePrice || 0,
-        marketValue: p.marketValue  || 0,
-        dayPnl:      p.currentDayProfitLoss || 0,
-        dayPnlPct:   p.currentDayProfitLossPercentage || 0,
-    })), [positions]);
+    const livePositions = useMemo(() => positions.map(p => {
+        const symbol = p.instrument?.symbol || 'N/A';
+        const parsed = parseOptionSymbol(symbol);
+        return {
+            symbol,
+            type:        p.instrument?.assetType || 'EQUITY',
+            description: p.instrument?.description || p.instrument?.symbol || '',
+            quantity:    p.longQuantity || -(p.shortQuantity || 0),
+            avgPrice:    p.averagePrice || 0,
+            marketValue: p.marketValue  || 0,
+            dayPnl:      p.currentDayProfitLoss || 0,
+            dayPnlPct:   p.currentDayProfitLossPercentage || 0,
+            underlying:    parsed?.underlying || symbol,
+            expiryKey:     parsed ? `${parsed.year}-${String(parsed.month).padStart(2,'0')}-${String(parsed.day).padStart(2,'0')}` : 'equity',
+            expiryDisplay: parsed?.expiryStr || 'Equity',
+        };
+    }), [positions]);
+
+    // ── position grouping ─────────────────────────────────────────────
+    const groupedPositions = useMemo(() => {
+        if (posGroupBy === 'none') return null;
+        const groups = new Map();
+        livePositions.forEach(p => {
+            const key = posGroupBy === 'underlying' ? p.underlying
+                      : posGroupBy === 'expiry'     ? p.expiryKey
+                      : `${p.underlying}|${p.expiryKey}`;
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(p);
+        });
+        return Array.from(groups.entries())
+            .sort(([a], [b]) => {
+                if (posGroupBy === 'underlying') return a.localeCompare(b);
+                if (posGroupBy === 'expiry') {
+                    if (a === 'equity') return 1; if (b === 'equity') return -1;
+                    return a.localeCompare(b);
+                }
+                const [aU, aE] = a.split('|'), [bU, bE] = b.split('|');
+                if (aU !== bU) return aU.localeCompare(bU);
+                if (aE === 'equity') return 1; if (bE === 'equity') return -1;
+                return aE.localeCompare(bE);
+            })
+            .map(([key, posns]) => {
+                const label = posGroupBy === 'underlying' ? key
+                    : posGroupBy === 'expiry' ? (key === 'equity' ? 'Equities' : `Exp ${key}`)
+                    : (() => { const [u, e] = key.split('|'); return e === 'equity' ? u : `${u} · ${e}`; })();
+                return {
+                    key, label, posns,
+                    totalMktValue: posns.reduce((s, p) => s + p.marketValue, 0),
+                    totalDayPnl:   posns.reduce((s, p) => s + p.dayPnl, 0),
+                };
+            });
+    }, [livePositions, posGroupBy]);
 
     const totalDayPnl = livePositions.reduce((s, p) => s + p.dayPnl, 0);
+
+    // ── Strategy grouping ────────────────────────────────────────────
+    const { strategyCards, ungroupedPositions, portfolioRisk } = useMemo(() => {
+        if (!strategies.length || !livePositions.length) {
+            return { strategyCards: [], ungroupedPositions: livePositions, portfolioRisk: null };
+        }
+
+        // Build a set of all symbols claimed by strategies
+        const claimedSymbols = new Set();
+        const cards = strategies.map(strat => {
+            const legs = (strat.positionSymbols || []).map(sym => {
+                const pos = livePositions.find(p => p.symbol === sym);
+                if (!pos) return null;
+                claimedSymbols.add(sym);
+                return {
+                    ...pos,
+                    parsedOption: parseOptionSymbol(sym),
+                };
+            }).filter(Boolean);
+
+            const greeks = aggregateGreeks(legs);
+            const risk   = strategyRiskSummary(strat.type, legs);
+
+            return { ...strat, legs, greeks, risk };
+        }).filter(c => c.legs.length > 0);
+
+        const ungrouped = livePositions.filter(p => !claimedSymbols.has(p.symbol));
+
+        // Portfolio-level risk (sum all strategy Greeks)
+        let totalTheta = 0, totalDelta = 0;
+        cards.forEach(c => {
+            if (c.greeks) {
+                totalTheta += c.greeks.theta * 100; // convert to $/day
+                totalDelta += c.greeks.delta;
+            }
+        });
+
+        return {
+            strategyCards: cards,
+            ungroupedPositions: ungrouped,
+            portfolioRisk: cards.length > 0 ? { theta: totalTheta, delta: totalDelta, count: cards.length } : null,
+        };
+    }, [strategies, livePositions]);
 
     // ── P&L analysis ─────────────────────────────────────────────────
     // Use local store trades for realized P&L (longer history)
@@ -220,98 +392,9 @@ export default function DashboardPage() {
     const optionsFuturesPnl = realized.options + realized.futures + unrealized.options + unrealized.futures;
     const stocksPnl         = realized.equity  + unrealized.equity;
 
-    // ── daily MTM data ───────────────────────────────────────────────
-    const dailyData = useMemo(() => buildDailyPnl(ytdTx), [ytdTx]);
+    // (MTM + Cumulative P&L charts removed — focus on options analytics)
 
-    // ── MTM chart ─────────────────────────────────────────────────────
-    useEffect(() => {
-        if (!mtmChartRef.current || dailyData.length === 0) return;
-        let cleanup = () => {};
-        import('lightweight-charts').then(({ createChart, HistogramSeries }) => {
-            if (mtmChart.current) return;
-            const chart = createChart(mtmChartRef.current, {
-                width:  mtmChartRef.current.clientWidth || 600,
-                height: 150,
-                layout: { background: { type: 'solid', color: 'transparent' }, textColor: 'rgba(255,255,255,0.45)', fontSize: 10 },
-                grid:   { vertLines: { color: 'rgba(255,255,255,0.03)' }, horzLines: { color: 'rgba(255,255,255,0.03)' } },
-                rightPriceScale: { borderColor: 'rgba(255,255,255,0.08)' },
-                timeScale:       { borderColor: 'rgba(255,255,255,0.08)' },
-                crosshair: { vertLine: { color: 'rgba(99,102,241,0.3)' }, horzLine: { color: 'rgba(99,102,241,0.3)' } },
-            });
-
-            const series = chart.addSeries(HistogramSeries, {
-                priceFormat: { type: 'price', precision: 0, minMove: 1 },
-            });
-            series.setData(dailyData.map(d => ({
-                time:  d.date,
-                value: d.pnl,
-                color: d.pnl >= 0 ? 'rgba(16,185,129,0.75)' : 'rgba(239,68,68,0.75)',
-            })));
-            chart.timeScale().fitContent();
-            mtmChart.current = chart;
-
-            const obs = new ResizeObserver(() => {
-                if (mtmChartRef.current) chart.applyOptions({ width: mtmChartRef.current.clientWidth });
-            });
-            obs.observe(mtmChartRef.current);
-            cleanup = () => { obs.disconnect(); chart.remove(); mtmChart.current = null; };
-        });
-        return cleanup;
-    }, [dailyData]);
-
-    // ── Cumulative P&L chart ──────────────────────────────────────────
-    useEffect(() => {
-        if (!cumChartRef.current || dailyData.length === 0) return;
-        let cleanup = () => {};
-        import('lightweight-charts').then(({ createChart, AreaSeries }) => {
-            if (cumChart.current) return;
-            const chart = createChart(cumChartRef.current, {
-                width:  cumChartRef.current.clientWidth || 600,
-                height: 150,
-                layout: { background: { type: 'solid', color: 'transparent' }, textColor: 'rgba(255,255,255,0.45)', fontSize: 10 },
-                grid:   { vertLines: { color: 'rgba(255,255,255,0.03)' }, horzLines: { color: 'rgba(255,255,255,0.03)' } },
-                rightPriceScale: { borderColor: 'rgba(255,255,255,0.08)' },
-                timeScale:       { borderColor: 'rgba(255,255,255,0.08)' },
-                crosshair: { vertLine: { color: 'rgba(99,102,241,0.3)' }, horzLine: { color: 'rgba(99,102,241,0.3)' } },
-            });
-
-            const lastVal = dailyData[dailyData.length - 1]?.cumulative || 0;
-            const lineColor = lastVal >= 0 ? '#10b981' : '#ef4444';
-            const series = chart.addSeries(AreaSeries, {
-                lineColor,
-                topColor:    lastVal >= 0 ? 'rgba(16,185,129,0.25)'  : 'rgba(239,68,68,0.25)',
-                bottomColor: lastVal >= 0 ? 'rgba(16,185,129,0.01)'  : 'rgba(239,68,68,0.01)',
-                lineWidth: 2,
-                priceFormat: { type: 'price', precision: 0, minMove: 1 },
-            });
-            series.setData(dailyData.map(d => ({ time: d.date, value: d.cumulative })));
-            chart.timeScale().fitContent();
-            cumChart.current = chart;
-
-            const obs = new ResizeObserver(() => {
-                if (cumChartRef.current) chart.applyOptions({ width: cumChartRef.current.clientWidth });
-            });
-            obs.observe(cumChartRef.current);
-            cleanup = () => { obs.disconnect(); chart.remove(); cumChart.current = null; };
-        });
-        return cleanup;
-    }, [dailyData]);
-
-    // ── recent trades for table (use live transactions) ───────────────
-    const recentTrades = useMemo(() => liveTransactions.slice(0, 10).map(tx => {
-        const item = tx.transferItems?.[0] || {};
-        const inst = item.instrument || {};
-        return {
-            id:          tx.activityId || tx.transactionId || Math.random(),
-            date:        tx.tradeDate || tx.transactionDate || '',
-            symbol:      inst.symbol || 'N/A',
-            description: tx.description || inst.description || '',
-            amount:      tx.netAmount   || 0,
-            quantity:    item.amount    || 0,
-            price:       item.price     || 0,
-            legCount:    (tx.transferItems || []).filter(i => i.amount && i.price).length,
-        };
-    }), [liveTransactions]);
+    // (Recent Transactions section removed — replaced with Watchlist below)
 
     // ── render ────────────────────────────────────────────────────────
     if (loading) return (
@@ -333,7 +416,26 @@ export default function DashboardPage() {
             {/* Header */}
             <div className="page-header">
                 <div>
-                    <h1 className="page-title">Account Overview</h1>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 4 }}>
+                        <h1 className="page-title" style={{ margin: 0 }}>Account Overview</h1>
+                        {accountOptions.length > 1 && (
+                            <select
+                                value={selectedAcctIdx}
+                                onChange={e => setSelectedAcctIdx(e.target.value === 'all' ? 'all' : parseInt(e.target.value))}
+                                style={{
+                                    fontSize: 12, padding: '4px 10px', borderRadius: 'var(--radius-sm)',
+                                    background: 'var(--bg-tertiary)', color: 'var(--text-primary)',
+                                    border: '1px solid var(--border-subtle)', cursor: 'pointer', outline: 'none',
+                                    fontWeight: 600,
+                                }}
+                            >
+                                <option value="all">All Accounts ({allAccounts.length})</option>
+                                {accountOptions.map(o => (
+                                    <option key={o.idx} value={o.idx}>{o.label}</option>
+                                ))}
+                            </select>
+                        )}
+                    </div>
                     <p className="page-subtitle">
                         {new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
                         <span style={{ marginLeft: 8, display: 'inline-flex', alignItems: 'center', gap: 4, color: '#10b981', fontSize: 11, fontWeight: 600 }}>
@@ -362,6 +464,53 @@ export default function DashboardPage() {
                     </p>
                 </div>
             </div>
+            {/* View Toggle: Default ↔ Workspace */}
+            {activeWorkspace?.layout?.length > 0 && (
+                <div style={{ display: 'flex', gap: 4, marginBottom: 12, alignItems: 'center' }}>
+                    <button
+                        className={`btn-secondary${viewMode === 'default' ? ' active' : ''}`}
+                        onClick={() => setViewMode('default')}
+                        style={{ fontSize: 11, padding: '4px 10px', opacity: viewMode === 'default' ? 1 : 0.5 }}
+                    >
+                        Default View
+                    </button>
+                    <button
+                        className={`btn-secondary${viewMode === 'workspace' ? ' active' : ''}`}
+                        onClick={() => setViewMode('workspace')}
+                        style={{ fontSize: 11, padding: '4px 10px', opacity: viewMode === 'workspace' ? 1 : 0.5 }}
+                    >
+                        Workspace View
+                    </button>
+                    <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+                        <a
+                            href="/workspace"
+                            style={{ fontSize: 11, color: 'var(--accent-primary)', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 4 }}
+                        >
+                            Full Workspace Page →
+                        </a>
+                        <button
+                            onClick={() => {
+                                const url = `${window.location.origin}/workspace?id=${activeWorkspace?.id}`;
+                                window.open(url, `workspace-${activeWorkspace?.id}`, 'width=1200,height=800');
+                            }}
+                            title="Open workspace in new window"
+                            style={{
+                                padding: '3px 8px', fontSize: 11, background: 'transparent',
+                                border: '1px solid var(--border-subtle)', borderRadius: 4,
+                                color: 'var(--text-muted)', cursor: 'pointer',
+                                display: 'flex', alignItems: 'center', gap: 3,
+                            }}
+                        >
+                            <ExternalLink size={11} /> Pop out
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {viewMode === 'workspace' && activeWorkspace?.layout?.length > 0 ? (
+                <WorkspaceCanvas />
+            ) : (
+            <>
             {syncError && (
                 <div style={{ color: '#ef4444', fontSize: 12, marginBottom: 8, padding: '6px 12px', background: 'rgba(239,68,68,0.1)', borderRadius: 6 }}>
                     Sync error: {syncError}
@@ -392,37 +541,21 @@ export default function DashboardPage() {
                 />
             </div>
 
-            {/* ── Row 2: Charts side-by-side ───────────────────────── */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-md)', marginBottom: 'var(--space-lg)' }}>
-                <div className="card">
-                    <div className="card-header">
-                        <span className="card-title"><BarChart2 size={13} /> Daily MTM</span>
-                        <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>YTD {new Date().getFullYear()}</span>
-                    </div>
-                    {dailyData.length > 0
-                        ? <div ref={mtmChartRef} style={{ width: '100%', minHeight: 150 }} />
-                        : <ChartPlaceholder />
-                    }
+            {/* ── Row 2: Volatility Regime (options-first — most important) ── */}
+            <VolatilityRow vitals={marketVitals || {}} />
+
+            {/* ── Row 2b: Market Vitals ────────────────────────────── */}
+            {marketVitals && <MarketVitalsRow vitals={marketVitals} />}
+
+            {/* ── Row 2c: Market Context + Fear & Greed ────────────── */}
+            <div style={{ display: 'flex', gap: 'var(--space-md)', alignItems: 'stretch', marginBottom: 'var(--space-lg)' }}>
+                <div style={{ flex: '3 1 0', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+                    {todayMeta && <MarketContextPanel meta={todayMeta} noMarginBottom />}
                 </div>
-                <div className="card">
-                    <div className="card-header">
-                        <span className="card-title"><TrendingUp size={13} /> Cumulative P&L</span>
-                        <span style={{ fontSize: 10, color: dailyData.length > 0 && dailyData[dailyData.length-1]?.cumulative >= 0 ? 'var(--green)' : 'var(--red)' }}>
-                            {dailyData.length > 0 ? fmtPnl(dailyData[dailyData.length-1]?.cumulative || 0) : '—'}
-                        </span>
-                    </div>
-                    {dailyData.length > 0
-                        ? <div ref={cumChartRef} style={{ width: '100%', minHeight: 150 }} />
-                        : <ChartPlaceholder />
-                    }
+                <div style={{ flex: '2 1 0', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+                    <FearGreedSection cnn={todayMeta?.fearGreed} />
                 </div>
             </div>
-
-            {/* ── Row 3: Market Context ─────────────────────────────── */}
-            {todayMeta && <MarketContextPanel meta={todayMeta} />}
-
-            {/* ── Row 3b: Fear & Greed ──────────────────────────────── */}
-            {todayMeta?.fearGreed && <FearGreedGauge fg={todayMeta.fearGreed} />}
 
             {/* ── Row 4: P&L Analysis ──────────────────────────────── */}
             <SectionHeader label="P&L Analysis" sub={`YTD ${new Date().getFullYear()} · FIFO cost basis · ${ytdTx.length} transactions`} />
@@ -433,104 +566,372 @@ export default function DashboardPage() {
                 <PnlCard icon={<Unlock size={13} />}   title="Running P&L"        value={unrealized.total} sub="Open positions (unrealized)"      accent="#06b6d4" />
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 'var(--space-md)', marginBottom: 'var(--space-lg)' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 'var(--space-md)', marginBottom: 'var(--space-lg)' }}>
                 <PnlCard icon={<BarChart2 size={13} />}    title="Options & Futures"  value={optionsFuturesPnl}
                     sub={`Cryst. ${fmtPnl(realized.options+realized.futures)} · Open ${fmtPnl(unrealized.options+unrealized.futures)}`}
                     accent="#8b5cf6" />
                 <PnlCard icon={<DollarSign size={13} />}   title="Stocks"             value={stocksPnl}
                     sub={`Cryst. ${fmtPnl(realized.equity)} · Open ${fmtPnl(unrealized.equity)}`}
                     accent="#10b981" />
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-sm)' }}>
-                    <PnlCard icon={<TrendingDown size={13} />} title="STCG ≤ 1 yr"  value={realized.stcg}
-                        sub="Short-term gains (est.)" accent="#ef4444" compact />
-                    <PnlCard icon={<TrendingUp size={13} />}   title="LTCG > 1 yr"  value={realized.ltcg}
-                        sub="Long-term gains (est.)"  accent="#10b981" compact />
-                </div>
             </div>
 
-            {/* ── Current Positions table ──────────────────────────── */}
+            {/* ── Current Positions ────────────────────────────────── */}
+            <div style={{ marginBottom: 'var(--space-lg)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 'var(--space-md)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <Layers size={14} style={{ color: 'var(--accent-primary)' }} />
+                        <span style={{ fontWeight: 600, fontSize: 14, color: 'var(--text-primary)' }}>
+                            Current Positions
+                        </span>
+                        <span className="badge badge-green">{livePositions.length} open</span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                        {portfolioRisk && posGroupBy === 'none' && (
+                            <div style={{ display: 'flex', gap: 16, fontSize: 11 }}>
+                                <span style={{ color: 'var(--text-muted)' }}>
+                                    <Shield size={11} style={{ marginRight: 3, verticalAlign: -1 }} />
+                                    {portfolioRisk.count} {portfolioRisk.count === 1 ? 'strategy' : 'strategies'}
+                                </span>
+                                <span style={{ color: portfolioRisk.theta >= 0 ? '#10b981' : '#ef4444' }}>
+                                    {'\u0398'} ${portfolioRisk.theta.toFixed(0)}/day
+                                </span>
+                                <span style={{ color: 'var(--text-secondary)' }}>
+                                    {'\u0394'} {portfolioRisk.delta.toFixed(1)}
+                                </span>
+                            </div>
+                        )}
+                        <select
+                            value={posGroupBy}
+                            onChange={e => { setPosGroupBy(e.target.value); setExpandedGroups(new Set()); }}
+                            style={{
+                                fontSize: 11, padding: '3px 8px', borderRadius: 'var(--radius-sm)',
+                                background: 'var(--bg-tertiary)', color: 'var(--text-secondary)',
+                                border: '1px solid var(--border-subtle)', cursor: 'pointer', outline: 'none',
+                            }}
+                        >
+                            <option value="none">Strategy view</option>
+                            <option value="underlying">Group by underlying</option>
+                            <option value="expiry">Group by expiry</option>
+                            <option value="underlying+expiry">Underlying + expiry</option>
+                        </select>
+                    </div>
+                </div>
+
+                {/* Grouped view */}
+                {groupedPositions && groupedPositions.map(grp => {
+                    const isOpen = expandedGroups.has(grp.key);
+                    return (
+                        <div key={grp.key} className="card" style={{ marginBottom: 'var(--space-sm)', overflow: 'hidden' }}>
+                            <div
+                                style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', cursor: 'pointer' }}
+                                onClick={() => setExpandedGroups(prev => {
+                                    const next = new Set(prev);
+                                    next.has(grp.key) ? next.delete(grp.key) : next.add(grp.key);
+                                    return next;
+                                })}
+                            >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                    {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                                    <span style={{ fontWeight: 600, fontSize: 13, color: 'var(--text-primary)' }}>{grp.label}</span>
+                                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{grp.posns.length} position{grp.posns.length !== 1 ? 's' : ''}</span>
+                                </div>
+                                <div style={{ display: 'flex', gap: 16, fontSize: 11 }}>
+                                    <span style={{ color: 'var(--text-secondary)' }}>
+                                        {grp.totalMktValue >= 0 ? '' : '-'}{fmtMoney(grp.totalMktValue)}
+                                    </span>
+                                    <span className={grp.totalDayPnl >= 0 ? 'stat-positive' : 'stat-negative'}>
+                                        {grp.totalDayPnl >= 0 ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
+                                        {fmtPnl(grp.totalDayPnl, 2)} day
+                                    </span>
+                                </div>
+                            </div>
+                            {isOpen && (
+                                <table className="data-table" style={{ marginTop: 0 }}>
+                                    <thead>
+                                        <tr><th>Symbol</th><th>Description</th><th>Qty</th><th>Avg Price</th><th>Mkt Value</th><th>Day P&L</th></tr>
+                                    </thead>
+                                    <tbody>
+                                        {grp.posns.map((p, i) => (
+                                            <tr key={i}>
+                                                <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>
+                                                    {p.symbol.length > 10 ? p.symbol.substring(0, 6).trim() : p.symbol}
+                                                </td>
+                                                <td style={{ fontSize: 11, color: 'var(--text-muted)', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.description}</td>
+                                                <td style={{ fontSize: 12 }}>{p.quantity}</td>
+                                                <td style={{ fontSize: 12 }}>${p.avgPrice.toFixed(2)}</td>
+                                                <td style={{ fontSize: 12 }}>${p.marketValue.toLocaleString(undefined, { maximumFractionDigits: 0 })}</td>
+                                                <td className={p.dayPnl >= 0 ? 'stat-positive' : 'stat-negative'}>
+                                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 12 }}>
+                                                        {p.dayPnl >= 0 ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
+                                                        {fmtPnl(p.dayPnl, 2)}
+                                                        <span style={{ fontSize: 10, opacity: 0.7 }}>({p.dayPnlPct >= 0 ? '+' : ''}{p.dayPnlPct.toFixed(2)}%)</span>
+                                                    </span>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            )}
+                        </div>
+                    );
+                })}
+
+                {/* Strategy cards (default view) */}
+                {!groupedPositions && strategyCards.map(strat => {
+                    const isExpanded = expandedStrats.has(strat.id);
+                    const typeColors = {
+                        'Iron Condor': '#f59e0b', 'Call Spread': '#3b82f6', 'Put Spread': '#3b82f6',
+                        'Short Strangle': '#8b5cf6', 'Long Call': '#10b981', 'Short Put': '#ef4444',
+                    };
+                    const color = typeColors[strat.type] || '#6366f1';
+
+                    return (
+                        <div key={strat.id} className="card" style={{ marginBottom: 'var(--space-sm)', overflow: 'hidden' }}>
+                            <div
+                                style={{
+                                    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                                    padding: '10px 14px', cursor: 'pointer',
+                                }}
+                                onClick={() => setExpandedStrats(prev => {
+                                    const next = new Set(prev);
+                                    next.has(strat.id) ? next.delete(strat.id) : next.add(strat.id);
+                                    return next;
+                                })}
+                            >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                    {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                                    <span style={{
+                                        fontSize: 9, padding: '2px 8px', borderRadius: 12,
+                                        background: `${color}22`, color, fontWeight: 600,
+                                        textTransform: 'uppercase', letterSpacing: 0.5,
+                                    }}>{strat.type}</span>
+                                    <span style={{ fontWeight: 600, fontSize: 13, color: 'var(--text-primary)' }}>
+                                        {strat.underlying || strat.name}
+                                    </span>
+                                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                                        {strat.legs.length} leg{strat.legs.length !== 1 ? 's' : ''}
+                                    </span>
+                                </div>
+                                <div style={{ display: 'flex', gap: 16, fontSize: 11 }}>
+                                    {strat.greeks && (
+                                        <>
+                                            <span style={{ color: strat.greeks.theta * 100 >= 0 ? '#10b981' : '#ef4444' }}>
+                                                {'\u0398'} ${(strat.greeks.theta * 100).toFixed(0)}/d
+                                            </span>
+                                            <span style={{ color: 'var(--text-secondary)' }}>
+                                                {'\u0394'} {strat.greeks.delta.toFixed(2)}
+                                            </span>
+                                        </>
+                                    )}
+                                    {strat.risk && (
+                                        <>
+                                            <span style={{ color: '#10b981', fontSize: 11 }}>
+                                                Max +${strat.risk.maxProfit}
+                                            </span>
+                                            <span style={{ color: '#ef4444', fontSize: 11 }}>
+                                                Max -${strat.risk.maxLoss}
+                                            </span>
+                                        </>
+                                    )}
+                                </div>
+                            </div>
+                            {isExpanded && strat.legs.length > 0 && (
+                                <table className="data-table" style={{ marginTop: 0 }}>
+                                    <thead>
+                                        <tr><th>Symbol</th><th>Description</th><th>Qty</th><th>Avg Price</th><th>Mkt Value</th><th>Day P&L</th></tr>
+                                    </thead>
+                                    <tbody>
+                                        {strat.legs.map((p, i) => (
+                                            <tr key={i}>
+                                                <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>
+                                                    {p.symbol.length > 10 ? p.symbol.substring(0, 6).trim() : p.symbol}
+                                                </td>
+                                                <td style={{ fontSize: 11, color: 'var(--text-muted)', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                    {p.description}
+                                                </td>
+                                                <td style={{ fontSize: 12 }}>{p.quantity}</td>
+                                                <td style={{ fontSize: 12 }}>${p.avgPrice.toFixed(2)}</td>
+                                                <td style={{ fontSize: 12 }}>${p.marketValue.toLocaleString(undefined, { maximumFractionDigits: 0 })}</td>
+                                                <td className={p.dayPnl >= 0 ? 'stat-positive' : 'stat-negative'}>
+                                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 12 }}>
+                                                        {p.dayPnl >= 0 ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
+                                                        {fmtPnl(p.dayPnl, 2)}
+                                                    </span>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            )}
+                            {isExpanded && strat.risk?.breakevens?.length > 0 && (
+                                <div style={{ padding: '6px 14px 10px', fontSize: 11, color: 'var(--text-muted)' }}>
+                                    Breakevens: {strat.risk.breakevens.join(' / ')}
+                                </div>
+                            )}
+                        </div>
+                    );
+                })}
+
+                {/* Ungrouped positions (default view only) */}
+                {!groupedPositions && ungroupedPositions.length > 0 && (
+                    <div className="card">
+                        <div className="card-header">
+                            <span className="card-title" style={{ fontSize: 12 }}>
+                                <Activity size={12} /> {strategyCards.length > 0 ? 'Ungrouped Positions' : 'All Positions'}
+                            </span>
+                        </div>
+                        <table className="data-table">
+                            <thead>
+                                <tr><th>Symbol</th><th>Description</th><th>Qty</th><th>Avg Price</th><th>Mkt Value</th><th>Day P&L</th></tr>
+                            </thead>
+                            <tbody>
+                                {ungroupedPositions.map((p, i) => (
+                                    <tr key={i}>
+                                        <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>
+                                            {p.symbol.length > 10 ? p.symbol.substring(0, 6).trim() : p.symbol}
+                                        </td>
+                                        <td style={{ fontSize: 11, color: 'var(--text-muted)', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                            {p.description}
+                                        </td>
+                                        <td style={{ fontSize: 12 }}>{p.quantity}</td>
+                                        <td style={{ fontSize: 12 }}>${p.avgPrice.toFixed(2)}</td>
+                                        <td style={{ fontSize: 12 }}>${p.marketValue.toLocaleString(undefined, { maximumFractionDigits: 0 })}</td>
+                                        <td className={p.dayPnl >= 0 ? 'stat-positive' : 'stat-negative'}>
+                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 12 }}>
+                                                {p.dayPnl >= 0 ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
+                                                {fmtPnl(p.dayPnl, 2)}
+                                                <span style={{ fontSize: 10, opacity: 0.7 }}>({p.dayPnlPct >= 0 ? '+' : ''}{p.dayPnlPct.toFixed(2)}%)</span>
+                                            </span>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+
+                {livePositions.length === 0 && (
+                    <div className="card">
+                        <p style={{ padding: 20, color: 'var(--text-muted)', textAlign: 'center', fontSize: 13 }}>No open positions</p>
+                    </div>
+                )}
+            </div>
+
+            {/* ── Watchlist ────────────────────────────────────────── */}
             <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
                 <div className="card-header">
-                    <span className="card-title"><Activity size={13} /> Current Positions</span>
-                    <span className="badge badge-green">{livePositions.length} open</span>
+                    <span className="card-title"><Activity size={13} /> Watchlist</span>
+                    <a href="/watchlist" style={{ fontSize: 10, color: 'var(--accent-primary)', textDecoration: 'none' }}>
+                        Manage →
+                    </a>
                 </div>
-                {livePositions.length > 0 ? (
+                {watchlistItems.length > 0 ? (
                     <table className="data-table">
                         <thead>
-                            <tr><th>Symbol</th><th>Description</th><th>Qty</th><th>Avg Price</th><th>Mkt Value</th><th>Day P&L</th></tr>
+                            <tr><th>Symbol</th><th>Last</th><th>Change</th><th>Change %</th><th>Volume</th></tr>
                         </thead>
                         <tbody>
-                            {livePositions.map((p, i) => (
-                                <tr key={i}>
-                                    <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>
-                                        {p.symbol.length > 10 ? p.symbol.substring(0, 6).trim() : p.symbol}
+                            {watchlistItems.map(w => (
+                                <tr key={w.symbol}>
+                                    <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>{w.symbol}</td>
+                                    <td style={{ fontSize: 12 }}>{w.quote?.lastPrice != null ? `$${w.quote.lastPrice.toFixed(2)}` : '—'}</td>
+                                    <td className={(w.quote?.netChange || 0) >= 0 ? 'stat-positive' : 'stat-negative'} style={{ fontSize: 12 }}>
+                                        {w.quote?.netChange != null ? `${w.quote.netChange >= 0 ? '+' : ''}${w.quote.netChange.toFixed(2)}` : '—'}
                                     </td>
-                                    <td style={{ fontSize: 11, color: 'var(--text-muted)', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                        {p.description}
+                                    <td className={(w.quote?.netPercentChangeInDouble || 0) >= 0 ? 'stat-positive' : 'stat-negative'} style={{ fontSize: 12 }}>
+                                        {w.quote?.netPercentChangeInDouble != null ? `${w.quote.netPercentChangeInDouble >= 0 ? '+' : ''}${w.quote.netPercentChangeInDouble.toFixed(2)}%` : '—'}
                                     </td>
-                                    <td style={{ fontSize: 12 }}>{p.quantity}</td>
-                                    <td style={{ fontSize: 12 }}>${p.avgPrice.toFixed(2)}</td>
-                                    <td style={{ fontSize: 12 }}>${p.marketValue.toLocaleString(undefined, { maximumFractionDigits: 0 })}</td>
-                                    <td className={p.dayPnl >= 0 ? 'stat-positive' : 'stat-negative'}>
-                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 12 }}>
-                                            {p.dayPnl >= 0 ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
-                                            {fmtPnl(p.dayPnl, 2)}
-                                            <span style={{ fontSize: 10, opacity: 0.7 }}>({p.dayPnlPct >= 0 ? '+' : ''}{p.dayPnlPct.toFixed(2)}%)</span>
-                                        </span>
+                                    <td style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                                        {w.quote?.totalVolume != null ? w.quote.totalVolume.toLocaleString() : '—'}
                                     </td>
                                 </tr>
                             ))}
                         </tbody>
                     </table>
                 ) : (
-                    <p style={{ padding: 20, color: 'var(--text-muted)', textAlign: 'center', fontSize: 13 }}>No open positions</p>
+                    <p style={{ padding: 20, color: 'var(--text-muted)', textAlign: 'center', fontSize: 13 }}>
+                        No watchlist items. Ask the chatbot &ldquo;add AAPL to watchlist&rdquo; or <a href="/watchlist" style={{ color: 'var(--accent-primary)' }}>manage here</a>.
+                    </p>
                 )}
             </div>
 
-            {/* ── Recent Trades table ───────────────────────────────── */}
-            <div className="card">
-                <div className="card-header">
-                    <span className="card-title"><Clock size={13} /> Recent Transactions</span>
-                    <span className="badge badge-blue">{recentTrades.length}</span>
+            {/* ── ETF Quick Reference — Card Grid ────────────────── */}
+            <div style={{ marginBottom: 'var(--space-lg)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 'var(--space-md)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <Zap size={14} style={{ color: 'var(--accent-primary)' }} />
+                        <span style={{ fontWeight: 600, fontSize: 14, color: 'var(--text-primary)' }}>Index ETF Picks</span>
+                        <span style={{ fontSize: 10, color: 'var(--text-muted)', marginLeft: 4 }}>static · AI recs coming soon</span>
+                    </div>
+                    <input
+                        disabled
+                        placeholder="Search & compare ETFs (coming soon)"
+                        style={{
+                            padding: '5px 12px', fontSize: 11, borderRadius: 'var(--radius-md)',
+                            border: '1px solid var(--border-subtle)', background: 'var(--bg-tertiary)',
+                            color: 'var(--text-muted)', width: 240, cursor: 'not-allowed',
+                        }}
+                    />
                 </div>
-                {recentTrades.length > 0 ? (
-                    <table className="data-table">
-                        <thead>
-                            <tr><th>Date & Time</th><th>Symbol</th><th>Description</th><th>Qty</th><th>Price</th><th>Net Amount</th></tr>
-                        </thead>
-                        <tbody>
-                            {recentTrades.map(t => (
-                                <tr key={t.id}>
-                                    <td style={{ color: 'var(--text-muted)', fontSize: 11, whiteSpace: 'nowrap' }}>
-                                        {t.date ? new Date(t.date).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'}
-                                    </td>
-                                    <td style={{ fontWeight: 600, color: 'var(--text-primary)', fontSize: 12 }}>
-                                        {t.symbol.length > 10 ? t.symbol.substring(0, 6).trim() : t.symbol}
-                                        {t.legCount > 1 && (
-                                            <span style={{ marginLeft: 4, fontSize: 10, color: 'var(--accent-primary)', background: 'var(--accent-glow)', padding: '1px 4px', borderRadius: 99 }}>
-                                                {t.legCount}L
-                                            </span>
-                                        )}
-                                    </td>
-                                    <td style={{ fontSize: 11, color: 'var(--text-muted)', maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                        {t.description}
-                                    </td>
-                                    <td style={{ fontSize: 12 }}>{t.quantity}</td>
-                                    <td style={{ fontSize: 12 }}>${t.price.toFixed(2)}</td>
-                                    <td className={t.amount >= 0 ? 'stat-positive' : 'stat-negative'}>
-                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 12 }}>
-                                            {t.amount >= 0 ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
-                                            {fmtPnl(t.amount, 2)}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 'var(--space-md)' }}>
+                    {ETF_PICKS.map(e => {
+                        const q = etfQuotes?.[e.symbol]?.quote || {};
+                        const chg = q.netChange || 0;
+                        const chgPct = q.netPercentChangeInDouble || 0;
+                        return (
+                            <div key={e.symbol} className="card" style={{
+                                padding: '14px 16px', cursor: 'default',
+                                transition: 'border-color 0.2s',
+                            }}>
+                                {/* Header: symbol + category badge */}
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                                    <span style={{ fontWeight: 700, fontSize: 16, color: 'var(--text-primary)' }}>{e.symbol}</span>
+                                    <span style={{
+                                        fontSize: 9, padding: '2px 8px', borderRadius: 12,
+                                        background: 'var(--bg-tertiary)', color: 'var(--text-muted)',
+                                        fontWeight: 500, textTransform: 'uppercase', letterSpacing: 0.5,
+                                    }}>{e.category}</span>
+                                </div>
+                                {/* Name */}
+                                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 10, lineHeight: 1.3 }}>{e.name}</div>
+                                {/* Metrics row */}
+                                <div style={{ display: 'flex', gap: 12, marginBottom: 10 }}>
+                                    <div>
+                                        <div style={{ fontSize: 9, color: 'var(--text-muted)', marginBottom: 2 }}>Exp. Ratio</div>
+                                        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>{e.er}</div>
+                                    </div>
+                                    <div>
+                                        <div style={{ fontSize: 9, color: 'var(--text-muted)', marginBottom: 2 }}>Track. Error</div>
+                                        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>{e.trackingError}</div>
+                                    </div>
+                                    <div>
+                                        <div style={{ fontSize: 9, color: 'var(--text-muted)', marginBottom: 2 }}>AUM</div>
+                                        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>{e.aum}</div>
+                                    </div>
+                                </div>
+                                {/* Price + change */}
+                                <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, borderTop: '1px solid var(--border-subtle)', paddingTop: 8 }}>
+                                    <span style={{ fontSize: 18, fontWeight: 700, color: 'var(--text-primary)' }}>
+                                        {q.lastPrice ? `$${q.lastPrice.toFixed(2)}` : '—'}
+                                    </span>
+                                    {q.netChange != null && (
+                                        <span style={{
+                                            fontSize: 12, fontWeight: 500,
+                                            color: chg >= 0 ? '#10b981' : '#ef4444',
+                                            display: 'flex', alignItems: 'center', gap: 2,
+                                        }}>
+                                            {chg >= 0 ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
+                                            {chg >= 0 ? '+' : ''}{chg.toFixed(2)} ({chgPct >= 0 ? '+' : ''}{chgPct.toFixed(2)}%)
                                         </span>
-                                    </td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                ) : (
-                    <p style={{ padding: 20, color: 'var(--text-muted)', textAlign: 'center', fontSize: 13 }}>No recent transactions found.</p>
-                )}
+                                    )}
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
             </div>
+            </>
+            )}
         </div>
     );
 }
@@ -572,14 +973,6 @@ function SectionHeader({ label, sub }) {
         <div style={{ marginBottom: 'var(--space-md)' }}>
             <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)' }}>{label}</div>
             {sub && <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>{sub}</div>}
-        </div>
-    );
-}
-
-function ChartPlaceholder() {
-    return (
-        <div style={{ height: 150, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: 12 }}>
-            Sync trades to see chart data
         </div>
     );
 }
@@ -676,7 +1069,7 @@ function EventBadge({ label, urgent }) {
     );
 }
 
-function MarketContextPanel({ meta }) {
+function MarketContextPanel({ meta, noMarginBottom = false }) {
     const today = new Date().toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 
     const events = [];
@@ -693,7 +1086,7 @@ function MarketContextPanel({ meta }) {
     if (meta.isQuarterEnd)                           events.push({ label: '📆 Quarter-End', urgent: false });
 
     return (
-        <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
+        <div className="card" style={{ marginBottom: noMarginBottom ? 0 : 'var(--space-lg)', height: '100%' }}>
             <div className="card-header">
                 <span className="card-title"><Waves size={13} /> Market Context — {today}</span>
                 {meta.enrichedAt && (
@@ -793,61 +1186,295 @@ function MarketContextPanel({ meta }) {
     );
 }
 
-// ── Fear & Greed Gauge ─────────────────────────────────────────────────────
+// ── Fear & Greed Speedometer ────────────────────────────────────────────────
 
-function FearGreedGauge({ fg }) {
-    if (!fg || fg.score === null) return null;
+/**
+ * SVG speedometer dial — replicates CNN's classic half-circle gauge.
+ * score: 0–100 | id: unique string for SVG gradient ID namespacing
+ */
+function Speedometer({ score, label, color, title, subtitle, id = 'fg' }) {
+    const cx = 100, cy = 95;
+    const outerR = 78, innerR = 56, midR = 67, sw = outerR - innerR;
+
+    const toRad = d => d * Math.PI / 180;
+    const pt = (r, deg) => [
+        cx + r * Math.cos(toRad(deg)),
+        cy - r * Math.sin(toRad(deg)),
+    ];
+    // Arc path from fromDeg → toDeg going through the top (clockwise in SVG = sweep 1)
+    const arc = (r, fromDeg, toDeg) => {
+        const [x1, y1] = pt(r, fromDeg);
+        const [x2, y2] = pt(r, toDeg);
+        const large = Math.abs(fromDeg - toDeg) > 180 ? 1 : 0;
+        return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+    };
+
+    // Needle angle: score 0 → 180° (left), score 100 → 0° (right)
+    const needleDeg = score != null ? 180 - score * 1.8 : 90;
+    const [ntx, nty] = pt(innerR - 4, needleDeg);   // needle tip
+    const [nb1x, nb1y] = pt(5, needleDeg + 90);      // base left
+    const [nb2x, nb2y] = pt(5, needleDeg - 90);      // base right
+
+    // Zone tick marks at zone boundaries
+    const ticks = [0, 36, 72, 108, 144, 180];
+
     return (
-        <div className="card" style={{ marginBottom: 'var(--space-lg)' }}>
+        <div style={{ flex: 1, minWidth: 0, maxWidth: 140 }}>
+            {/* Title */}
+            <div style={{ textAlign: 'center', marginBottom: 0 }}>
+                <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--text-primary)', letterSpacing: 0.2 }}>{title}</div>
+                {subtitle && <div style={{ fontSize: 8, color: 'var(--text-muted)', marginTop: 0 }}>{subtitle}</div>}
+            </div>
+
+            <svg viewBox="0 0 200 118" style={{ width: '100%', display: 'block' }}>
+                <defs>
+                    {/* Gradient mapped along the arc (left=fear → right=greed) */}
+                    <linearGradient id={`${id}-grad`} x1="0%" y1="0%" x2="100%" y2="0%">
+                        <stop offset="0%"   stopColor="#dc2626" />
+                        <stop offset="25%"  stopColor="#f97316" />
+                        <stop offset="50%"  stopColor="#eab308" />
+                        <stop offset="75%"  stopColor="#84cc16" />
+                        <stop offset="100%" stopColor="#16a34a" />
+                    </linearGradient>
+                </defs>
+
+                {/* Background track */}
+                <path d={arc(midR, 180, 0)} fill="none"
+                    stroke="rgba(255,255,255,0.07)" strokeWidth={sw} strokeLinecap="round" />
+
+                {/* Gradient color track */}
+                {score != null && (
+                    <path d={arc(midR, 180, 0)} fill="none"
+                        stroke={`url(#${id}-grad)`} strokeWidth={sw} strokeLinecap="round" opacity={0.9} />
+                )}
+
+                {/* Zone boundary tick marks */}
+                {ticks.map(deg => {
+                    const [ox, oy] = pt(outerR + 1, deg);
+                    const [ix, iy] = pt(innerR - 1, deg);
+                    return <line key={deg} x1={ox.toFixed(1)} y1={oy.toFixed(1)}
+                        x2={ix.toFixed(1)} y2={iy.toFixed(1)}
+                        stroke="rgba(0,0,0,0.5)" strokeWidth={1.5} />;
+                })}
+
+                {/* Zone labels */}
+                {[
+                    { text: 'Ext. Fear',  deg: 162 },
+                    { text: 'Fear',       deg: 126 },
+                    { text: 'Neutral',    deg: 90  },
+                    { text: 'Greed',      deg: 54  },
+                    { text: 'Ext. Greed', deg: 18  },
+                ].map(z => {
+                    const [lx, ly] = pt(outerR + 12, z.deg);
+                    return (
+                        <text key={z.text} x={lx.toFixed(1)} y={ly.toFixed(1)}
+                            textAnchor="middle" fontSize={6.5} fill="rgba(255,255,255,0.38)"
+                            dominantBaseline="middle">
+                            {z.text}
+                        </text>
+                    );
+                })}
+
+                {/* Needle */}
+                {score != null && (
+                    <>
+                        <polygon
+                            points={`${ntx.toFixed(1)},${nty.toFixed(1)} ${nb1x.toFixed(1)},${nb1y.toFixed(1)} ${nb2x.toFixed(1)},${nb2y.toFixed(1)}`}
+                            fill="white" opacity={0.92}
+                        />
+                        <circle cx={cx} cy={cy} r={5.5} fill="white" opacity={0.95} />
+                        <circle cx={cx} cy={cy} r={2.5} fill="#111" />
+                    </>
+                )}
+
+                {/* Score */}
+                {score != null ? (
+                    <>
+                        <text x={cx} y={cy + 14} textAnchor="middle"
+                            fontSize={28} fontWeight="800" fill={color}
+                            style={{ fontFamily: 'inherit' }}>
+                            {score}
+                        </text>
+                        <text x={cx} y={cy + 26} textAnchor="middle"
+                            fontSize={8.5} fontWeight="600" fill={color}>
+                            {label}
+                        </text>
+                    </>
+                ) : (
+                    <text x={cx} y={cy + 18} textAnchor="middle"
+                        fontSize={10} fill="rgba(255,255,255,0.25)">
+                        No data
+                    </text>
+                )}
+
+                {/* Bottom axis labels */}
+                <text x={cx - outerR + 2} y={112} textAnchor="start" fontSize={6.5}
+                    fill="rgba(255,255,255,0.25)">0 Fear</text>
+                <text x={cx + outerR - 2} y={112} textAnchor="end" fontSize={6.5}
+                    fill="rgba(255,255,255,0.25)">100 Greed</text>
+            </svg>
+        </div>
+    );
+}
+
+// ── VolatilityRow (VIX / VVIX / SKEW) ─────────────────────────────────────
+
+function vixRegime(v) {
+    if (v == null) return { label: '—', color: 'var(--text-muted)' };
+    if (v < 12) return { label: 'Suppressed', color: '#10b981' };
+    if (v < 16) return { label: 'Low',        color: '#34d399' };
+    if (v < 20) return { label: 'Normal',     color: '#f59e0b' };
+    if (v < 25) return { label: 'Elevated',   color: '#f97316' };
+    if (v < 35) return { label: 'High',       color: '#ef4444' };
+    return                { label: 'Extreme',   color: '#dc2626' };
+}
+
+function VolatilityRow({ vitals }) {
+    const { vix, vvix, skew } = vitals;
+    const regime = vixRegime(vix);
+
+    return (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 'var(--space-md)', marginBottom: 'var(--space-md)' }}>
+            {/* VIX */}
+            <div className="card" style={{ padding: '10px 14px' }}>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    CBOE VIX
+                </div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                    <span style={{ fontSize: 26, fontWeight: 800, color: regime.color, lineHeight: 1 }}>
+                        {vix != null ? vix.toFixed(2) : '—'}
+                    </span>
+                    <span style={{ fontSize: 11, fontWeight: 600, color: regime.color }}>
+                        {regime.label}
+                    </span>
+                </div>
+                <div style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 4 }}>
+                    S&amp;P 500 implied volatility · 30d
+                </div>
+            </div>
+
+            {/* VVIX */}
+            <div className="card" style={{ padding: '10px 14px' }}>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    CBOE VVIX
+                </div>
+                <div style={{ fontSize: 26, fontWeight: 800, color: vvix != null && vvix > 100 ? '#f59e0b' : 'var(--text-primary)', lineHeight: 1 }}>
+                    {vvix != null ? vvix.toFixed(2) : '—'}
+                </div>
+                <div style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 4 }}>
+                    Volatility of VIX · normal range 60–100
+                </div>
+            </div>
+
+            {/* SKEW */}
+            <div className="card" style={{ padding: '10px 14px' }}>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    CBOE SKEW
+                </div>
+                <div style={{ fontSize: 26, fontWeight: 800, color: skew != null && skew > 140 ? '#f97316' : 'var(--text-primary)', lineHeight: 1 }}>
+                    {skew != null ? skew.toFixed(2) : '—'}
+                </div>
+                <div style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 4 }}>
+                    {skew != null ? 'Tail-risk premium · normal range 100–150' : 'Requires Schwab connection'}
+                </div>
+            </div>
+        </div>
+    );
+}
+
+// ── MarketVitalsRow ────────────────────────────────────────────────────────
+
+function MarketVitalsRow({ vitals }) {
+    const { peRatio, divYield, currentPrice, sma200, premiumPct, priceSource } = vitals;
+
+    const premiumColor = premiumPct == null ? 'var(--text-muted)'
+        : premiumPct > 0 ? '#10b981' : '#ef4444';
+    const premiumSign  = premiumPct > 0 ? '+' : '';
+
+    return (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 'var(--space-md)', marginBottom: 'var(--space-lg)' }}>
+            {/* P/E Ratio */}
+            <div className="card" style={{ padding: '10px 14px' }}>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    S&amp;P 500 P/E Ratio
+                </div>
+                <div style={{ fontSize: 26, fontWeight: 800, color: 'var(--text-primary)', lineHeight: 1 }}>
+                    {peRatio != null ? `${peRatio}×` : '—'}
+                </div>
+                <div style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 4 }}>
+                    Trailing TTM · multpl.com
+                </div>
+            </div>
+
+            {/* Dividend Yield */}
+            <div className="card" style={{ padding: '10px 14px' }}>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    S&amp;P 500 Dividend Yield
+                </div>
+                <div style={{ fontSize: 26, fontWeight: 800, color: 'var(--text-primary)', lineHeight: 1 }}>
+                    {divYield != null ? `${divYield}%` : '—'}
+                </div>
+                <div style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 4 }}>
+                    Trailing 12-month · multpl.com
+                </div>
+            </div>
+
+            {/* 200-Day MA Premium / Discount */}
+            <div className="card" style={{ padding: '10px 14px' }}>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    S&amp;P 500 vs 200-Day MA
+                </div>
+                <div style={{ fontSize: 26, fontWeight: 800, color: premiumColor, lineHeight: 1 }}>
+                    {premiumPct != null ? `${premiumSign}${premiumPct}%` : '—'}
+                </div>
+                <div style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 4 }}>
+                    {currentPrice && sma200
+                        ? `SPX ${currentPrice.toLocaleString()} ${priceSource === 'realtime' ? '(live)' : '(EOD)'} · 200d MA ${sma200.toLocaleString()}`
+                        : '200-day simple moving average'}
+                </div>
+            </div>
+        </div>
+    );
+}
+
+// ── FearGreedSection — two speedometers in one card ────────────────────────
+
+function FearGreedSection({ cnn }) {
+    const [crypto, setCrypto] = useState(null);
+
+    useEffect(() => {
+        fetch('/api/fear-greed/crypto')
+            .then(r => r.ok ? r.json() : null)
+            .then(d => d && !d.error && setCrypto(d))
+            .catch(() => null);
+    }, []);
+
+    return (
+        <div className="card" style={{ marginBottom: 0, height: '100%', display: 'flex', flexDirection: 'column' }}>
             <div className="card-header">
                 <span className="card-title">
-                    <Gauge size={13} /> Fear &amp; Greed Index
+                    <Gauge size={13} /> Fear &amp; Greed Indices
                 </span>
-                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                    Composite &middot; {fg.availableComponents}/4 components
-                </span>
+                <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>live · 0 = Fear · 100 = Greed</span>
             </div>
-            <div style={{ padding: '12px 16px' }}>
-                {/* Score + label row */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 12 }}>
-                    <div style={{ fontSize: 48, fontWeight: 800, lineHeight: 1, color: fg.color }}>
-                        {fg.score}
-                    </div>
-                    <div>
-                        <div style={{ fontSize: 16, fontWeight: 700, color: fg.color }}>{fg.label}</div>
-                        <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
-                            0 = Extreme Fear &middot; 100 = Extreme Greed
-                        </div>
-                    </div>
-                </div>
-                {/* Progress bar */}
-                <div style={{ height: 8, borderRadius: 99, background: 'rgba(255,255,255,0.06)', marginBottom: 12, overflow: 'hidden' }}>
-                    <div style={{
-                        height: '100%', width: `${fg.score}%`, borderRadius: 99,
-                        background: 'linear-gradient(90deg, #ef4444 0%, #f97316 25%, #f59e0b 45%, #6ee7b7 60%, #10b981 80%)',
-                        transition: 'width 0.8s ease',
-                    }} />
-                </div>
-                {/* Component pills */}
-                {fg.components?.length > 0 && (
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        {fg.components.map(c => (
-                            <div key={c.name} style={{
-                                display: 'flex', flexDirection: 'column', alignItems: 'center',
-                                padding: '6px 10px', borderRadius: 8, minWidth: 80, textAlign: 'center',
-                                background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.06)',
-                            }}>
-                                <span style={{ fontSize: 16, fontWeight: 700, color: fearGreedColor(c.score) }}>{c.score}</span>
-                                <span style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2 }}>{c.name}</span>
-                                {c.value !== null && c.value !== undefined && (
-                                    <span style={{ fontSize: 9, color: 'rgba(255,255,255,0.3)' }}>
-                                        {typeof c.value === 'number' ? c.value.toFixed(2) : c.value}
-                                    </span>
-                                )}
-                            </div>
-                        ))}
-                    </div>
-                )}
+            <div style={{ padding: '4px 12px 6px', display: 'flex', gap: 8, justifyContent: 'center', flex: 1, alignItems: 'center' }}>
+                <Speedometer
+                    id="cnn"
+                    score={cnn?.score ?? null}
+                    label={cnn?.label ?? ''}
+                    color={cnn?.color ?? 'var(--text-muted)'}
+                    title="CNN Fear & Greed"
+                    subtitle="US Equities · cnn.com"
+                />
+                <div style={{ width: 1, background: 'rgba(255,255,255,0.06)', alignSelf: 'stretch', flexShrink: 0 }} />
+                <Speedometer
+                    id="crypto"
+                    score={crypto?.score ?? null}
+                    label={crypto?.label ?? ''}
+                    color={crypto?.color ?? 'var(--text-muted)'}
+                    title="Crypto Fear & Greed"
+                    subtitle="Bitcoin · alternative.me"
+                />
             </div>
         </div>
     );

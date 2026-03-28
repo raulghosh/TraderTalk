@@ -9,7 +9,7 @@
 
 import { NextResponse } from 'next/server';
 import { enrichAll, enrichDates, getMetadataFromCache } from '@/lib/metadataEnricher';
-import { computeFearGreed } from '@/lib/fearGreed';
+import { fetchCnnFearGreed } from '@/lib/fearGreed';
 
 // ── GET ────────────────────────────────────────────────────────────────────
 
@@ -21,19 +21,14 @@ export async function GET(request) {
     if (date) {
         // Single date — check cache first, skip FRED for speed
         const cached = getMetadataFromCache(date);
-        // If macro data is missing, trigger a FRED fetch
-        if (!cached.fedFundsRate) {
-            try {
-                const full = await enrichAll(date, { fetchMacro: true });
-                const fg = computeFearGreed(full);
-                return NextResponse.json({ metadata: { ...full, fearGreed: fg } });
-            } catch {
-                const fg = computeFearGreed(cached);
-                return NextResponse.json({ metadata: { ...cached, fearGreed: fg } });
-            }
-        }
-        const fg = computeFearGreed(cached);
-        return NextResponse.json({ metadata: { ...cached, fearGreed: fg } });
+        // Fetch live CNN Fear & Greed in parallel
+        const [metaData, fg] = await Promise.all([
+            cached.fedFundsRate
+                ? Promise.resolve(cached)
+                : enrichAll(date, { fetchMacro: true }).catch(() => cached),
+            fetchCnnFearGreed(),
+        ]);
+        return NextResponse.json({ metadata: { ...metaData, fearGreed: fg } });
     }
 
     if (dates) {
