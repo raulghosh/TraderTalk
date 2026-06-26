@@ -153,6 +153,7 @@ export function ChatProvider({ children }) {
         dispatch({ type: 'SET_LOADING', payload: true });
 
         let responseText;
+        let responseArtifacts = [];
 
         // Build conversation history from existing messages (exclude welcome msg, keep last 20 turns)
         const history = state.messages
@@ -179,6 +180,7 @@ export function ChatProvider({ children }) {
 
             const data = await res.json();
             responseText = data.response;
+            responseArtifacts = data.artifacts || [];
             if (data.action?.type === 'chart' && data.action?.url) {
                 router.push(data.action.url);
             }
@@ -202,6 +204,7 @@ export function ChatProvider({ children }) {
             content: responseText,
             timestamp: new Date().toISOString(),
             type: 'text',
+            artifacts: responseArtifacts,
         };
 
         dispatch({ type: 'ADD_MESSAGE', payload: assistantMsg });
@@ -209,6 +212,26 @@ export function ChatProvider({ children }) {
     };
 
     const clearChat = () => dispatch({ type: 'CLEAR' });
+
+    // Pin a chat artifact to the active workspace as a persistent widget.
+    // Routes through the existing `workspace-action` event handled by WorkspaceProvider.
+    const pinArtifact = (artifact) => {
+        if (!artifact) return;
+        window.dispatchEvent(new CustomEvent('workspace-action', {
+            detail: {
+                action: 'add_widgets',
+                widgets: [{
+                    type: 'analysis',
+                    config: {
+                        vizType: artifact.type,
+                        title:   artifact.title,
+                        symbol:  artifact.symbol,
+                        data:    artifact.data,
+                    },
+                }],
+            },
+        }));
+    };
 
     // Panel open state (persisted in localStorage)
     const [isPanelOpen, setIsPanelOpen] = useState(false);
@@ -229,7 +252,7 @@ export function ChatProvider({ children }) {
     return (
         <ChatContext.Provider value={{
             ...state,
-            sendMessage, clearChat,
+            sendMessage, clearChat, pinArtifact,
             isPanelOpen, togglePanel,
             selectedProvider, selectedModel, availableProviders, selectModel,
         }}>

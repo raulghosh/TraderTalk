@@ -13,6 +13,9 @@ export const WIDGET_TYPES = {
     greeks:         { label: 'Greeks',         icon: 'Activity',   defaultConfig: {} },
     watchlist:      { label: 'Watchlist',      icon: 'Star',       defaultConfig: {} },
     calendar:       { label: 'Calendar',       icon: 'Calendar',   defaultConfig: {} },
+    // Pinned from a chat artifact — carries a snapshot in config.data and is
+    // not offered in the manual widget picker (pinOnly).
+    analysis:       { label: 'Analysis',       icon: 'Activity',   defaultConfig: {}, pinOnly: true },
 };
 
 const initialState = {

@@ -12,6 +12,7 @@ import PositionsWidget from '@/components/widgets/PositionsWidget';
 import GreeksWidget from '@/components/widgets/GreeksWidget';
 import WatchlistWidget from '@/components/widgets/WatchlistWidget';
 import CalendarWidget from '@/components/widgets/CalendarWidget';
+import AnalysisWidget from '@/components/widgets/AnalysisWidget';
 
 const WIDGET_COMPONENTS = {
     chart: ChartWidget,
@@ -21,6 +22,7 @@ const WIDGET_COMPONENTS = {
     greeks: GreeksWidget,
     watchlist: WatchlistWidget,
     calendar: CalendarWidget,
+    analysis: AnalysisWidget,
 };
 
 const COLS = 12;
@@ -289,7 +291,7 @@ function WidgetPicker({ onSelect, onClose }) {
                 <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8, color: 'var(--text-secondary)' }}>
                     Choose a widget
                 </div>
-                {Object.entries(WIDGET_TYPES).map(([type, def]) => (
+                {Object.entries(WIDGET_TYPES).filter(([, def]) => !def.pinOnly).map(([type, def]) => (
                     <button key={type} className="widget-picker__item" onClick={() => onSelect(type)}>
                         <span style={{ fontWeight: 500 }}>{def.label}</span>
                     </button>

@@ -4,6 +4,7 @@ import { Send, Sparkles, X, RotateCcw, User, ChevronDown } from 'lucide-react';
 import { useChat } from '@/context/ChatProvider';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import ArtifactCard from '@/components/viz/ArtifactCard';
 
 const quickHints = [
     'Show my positions',
@@ -13,7 +14,7 @@ const quickHints = [
 ];
 
 export default function ChatPanel() {
-    const { messages, isLoading, sendMessage, clearChat, isPanelOpen, togglePanel,
+    const { messages, isLoading, sendMessage, clearChat, pinArtifact, isPanelOpen, togglePanel,
             selectedProvider, selectedModel, availableProviders, selectModel } = useChat();
     const [input,        setInput]        = useState('');
     const [showModels,   setShowModels]   = useState(false);
@@ -134,6 +135,9 @@ export default function ChatPanel() {
                                     ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
                                     : msg.content
                                 }
+                                {msg.artifacts?.map(art => (
+                                    <ArtifactCard key={art.id} artifact={art} onPin={pinArtifact} />
+                                ))}
                             </div>
                         </div>
                     ))}

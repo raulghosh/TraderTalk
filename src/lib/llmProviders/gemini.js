@@ -3,6 +3,8 @@
  * Handles the Gemini function-calling loop and normalizes output.
  */
 
+import { artifactFor } from '../agents.js';
+
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 /** Convert our universal TOOL_DEFINITIONS to Gemini format */
@@ -41,6 +43,7 @@ export async function chat({ apiKey, systemPrompt, userMessage, history = [], to
     let actionResult = null;
     let finalText    = '';
     let attempts     = 0;
+    const artifacts  = [];
 
     while (attempts < 3) {
         attempts++;
@@ -70,6 +73,9 @@ export async function chat({ apiKey, systemPrompt, userMessage, history = [], to
             const { name, args } = fnCall.functionCall;
             const toolResult = await executeTool(name, args, tradeContext);
 
+            const artifact = artifactFor(name, toolResult);
+            if (artifact) artifacts.push(artifact);
+
             if (name === 'show_chart')      actionResult = toolResult;
             if (name === 'manage_watchlist' && (toolResult.added || toolResult.removed))
                 actionResult = { type: 'watchlist', ...toolResult };
@@ -85,5 +91,5 @@ export async function chat({ apiKey, systemPrompt, userMessage, history = [], to
         break;
     }
 
-    return { text: finalText, action: actionResult };
+    return { text: finalText, action: actionResult, artifacts };
 }

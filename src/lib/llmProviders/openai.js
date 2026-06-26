@@ -3,6 +3,8 @@
  * Uses the Chat Completions API with parallel function calling.
  */
 
+import { artifactFor } from '../agents.js';
+
 const OPENAI_URL = 'https://api.openai.com/v1/chat/completions';
 
 export function formatTools(toolDefs) {
@@ -30,6 +32,7 @@ export async function chat({ apiKey, systemPrompt, userMessage, history = [], to
     let actionResult = null;
     let finalText    = '';
     let attempts     = 0;
+    const artifacts  = [];
 
     while (attempts < 3) {
         attempts++;
@@ -70,6 +73,9 @@ export async function chat({ apiKey, systemPrompt, userMessage, history = [], to
                 const args     = JSON.parse(tc.function.arguments || '{}');
                 const result   = await executeTool(name, args, tradeContext);
 
+                const artifact = artifactFor(name, result);
+                if (artifact) artifacts.push(artifact);
+
                 if (name === 'show_chart')      actionResult = result;
                 if (name === 'manage_watchlist' && (result.added || result.removed))
                     actionResult = { type: 'watchlist', ...result };
@@ -89,5 +95,5 @@ export async function chat({ apiKey, systemPrompt, userMessage, history = [], to
         break;
     }
 
-    return { text: finalText, action: actionResult };
+    return { text: finalText, action: actionResult, artifacts };
 }

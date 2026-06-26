@@ -250,6 +250,27 @@ export const TOOL_DEFINITIONS = [
     },
 ];
 
+// ── Artifact extraction ────────────────────────────────────────────────
+// Maps a tool result into a renderable visual artifact for the chat client.
+// Returns null when the result has no dedicated visual (the LLM will just
+// describe it in text). Shared by every LLM provider so the inline-card
+// behaviour is identical regardless of which model produced the tool call.
+
+export function artifactFor(name, result) {
+    if (!result || result.error) return null;
+
+    if (name === 'analyze_options_chain') {
+        if (result.analysis === 'delta_skew' && result.expirations?.length) {
+            return { type: 'skew_curve', title: `${result.symbol} Volatility Skew`, symbol: result.symbol, data: result };
+        }
+        if (result.analysis === 'fwd_vol' && result.termStructure?.length) {
+            return { type: 'term_structure', title: `${result.symbol} Term Structure`, symbol: result.symbol, data: result };
+        }
+    }
+
+    return null;
+}
+
 // ── Tool execution ─────────────────────────────────────────────────────
 
 export async function executeTool(name, params, context = {}) {

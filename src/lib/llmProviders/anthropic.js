@@ -3,6 +3,8 @@
  * Uses the Messages API with tool use.
  */
 
+import { artifactFor } from '../agents.js';
+
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 
 export function formatTools(toolDefs) {
@@ -24,6 +26,7 @@ export async function chat({ apiKey, systemPrompt, userMessage, history = [], to
     let actionResult = null;
     let finalText    = '';
     let attempts     = 0;
+    const artifacts  = [];
 
     while (attempts < 3) {
         attempts++;
@@ -61,6 +64,9 @@ export async function chat({ apiKey, systemPrompt, userMessage, history = [], to
             for (const block of toolUseBlocks) {
                 const result = await executeTool(block.name, block.input, tradeContext);
 
+                const artifact = artifactFor(block.name, result);
+                if (artifact) artifacts.push(artifact);
+
                 if (block.name === 'show_chart')      actionResult = result;
                 if (block.name === 'manage_watchlist' && (result.added || result.removed))
                     actionResult = { type: 'watchlist', ...result };
@@ -82,5 +88,5 @@ export async function chat({ apiKey, systemPrompt, userMessage, history = [], to
         break;
     }
 
-    return { text: finalText, action: actionResult };
+    return { text: finalText, action: actionResult, artifacts };
 }

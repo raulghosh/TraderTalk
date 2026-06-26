@@ -46,7 +46,7 @@ export async function POST(request) {
         const selectedModel = model || DEFAULT_MODELS[provider];
         const systemPrompt  = await buildSystemPrompt(tradeContext);
 
-        let { text, action } = await providerModule.chat({
+        let { text, action, artifacts = [] } = await providerModule.chat({
             apiKey,
             systemPrompt,
             userMessage:  message,
@@ -60,7 +60,10 @@ export async function POST(request) {
         // Server-side guardrail: scan for unsolicited trade recommendations
         text = applyGuardrails(text);
 
-        return NextResponse.json({ response: text, action });
+        // Tag each artifact with a stable id for client-side keying/pinning
+        artifacts = artifacts.map((a, i) => ({ id: `art-${Date.now()}-${i}`, ...a }));
+
+        return NextResponse.json({ response: text, action, artifacts });
     } catch (err) {
         console.error('[Chat API] Error:', err);
         return NextResponse.json({ error: err.message }, { status: 500 });
@@ -170,6 +173,7 @@ When the user asks about today's economic events, earnings calendar, or key date
 When the user asks to "paper trade", "test this trade", "simulate buying X", or "what would happen if I bought X", use paper_trade.
 IMPORTANT: Always confirm the order details with the user before calling paper_trade with action="submit".
 When the user asks about skew, prefer delta_skew for professional-grade analysis. Use skew for a quick moneyness-based view.
+IMPORTANT — Auto-rendered visuals: when you call analyze_options_chain with delta_skew or fwd_vol, an interactive chart is rendered automatically in the user's chat. Do NOT repeat the full per-strike/per-expiry numbers in a table — instead give a 1–2 sentence interpretation (e.g. the skew direction, term-structure shape, anything notable). The chart already shows the data.
 When the user asks about vol being cheap/rich/expensive, use vol_richness.
 When the user asks about unusual activity, gamma pinning, or "what's unusual", use unusual_volume and oi_pinning.
 When the user asks about forward vol, term structure kinks, or calendar spreads, use fwd_vol.
