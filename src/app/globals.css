@@ -2113,7 +2113,33 @@ input[type="range"]::-webkit-slider-thumb {
   gap: 10px;
   min-height: 300px;
 }
-.workspace-grid-item { min-height: 0; }
+.workspace-grid-item {
+  min-height: 0;
+  user-select: none;
+}
+.workspace-grid-item.dragging {
+  box-shadow: 0 8px 32px rgba(99,102,241,0.25);
+  border-radius: var(--radius-sm);
+}
+
+/* Drag handle */
+.widget-drag-handle { user-select: none; }
+.widget-drag-handle:active { cursor: grabbing !important; }
+
+/* Resize handle */
+.widget-resize-handle {
+  position: absolute; bottom: 0; right: 0; width: 16px; height: 16px;
+  cursor: se-resize; z-index: 5;
+}
+.widget-resize-handle::before {
+  content: ''; position: absolute; bottom: 3px; right: 3px;
+  width: 8px; height: 8px;
+  border-right: 2px solid var(--text-muted);
+  border-bottom: 2px solid var(--text-muted);
+  opacity: 0.4; transition: opacity 0.15s;
+}
+.widget-resize-handle:hover::before { opacity: 0.8; }
+.widget-frame { position: relative; }
 
 .workspace-canvas-empty {
   display: flex; flex-direction: column; align-items: center; justify-content: center;

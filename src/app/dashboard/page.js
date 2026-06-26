@@ -56,6 +56,8 @@ export default function DashboardPage() {
     const [expandedStrats, setExpandedStrats] = useState(new Set());
     const [posGroupBy, setPosGroupBy] = useState('none'); // 'none' | 'underlying' | 'expiry' | 'underlying+expiry'
     const [expandedGroups, setExpandedGroups] = useState(new Set());
+    const [connectedBrokers, setConnectedBrokers] = useState([]);  // [{ id, name, connected, accounts }]
+    const [activeBroker, setActiveBroker] = useState('schwab');    // 'schwab' | 'all' | broker id
 
     // (MTM + Cumulative P&L charts removed — focus on options analytics)
 
@@ -183,6 +185,14 @@ export default function DashboardPage() {
                     if (etfRes.ok) {
                         const eq = await etfRes.json();
                         setEtfQuotes(eq || {});
+                    }
+                } catch {}
+                // Fetch connected broker statuses
+                try {
+                    const brokerRes = await fetch('/api/broker/status');
+                    if (brokerRes.ok) {
+                        const bd = await brokerRes.json();
+                        setConnectedBrokers(bd.brokers || []);
                     }
                 } catch {}
             } catch (err) {
@@ -418,6 +428,25 @@ export default function DashboardPage() {
                 <div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 4 }}>
                         <h1 className="page-title" style={{ margin: 0 }}>Account Overview</h1>
+                        {/* Broker selector */}
+                        {connectedBrokers.filter(b => b.connected).length > 0 && (
+                            <select
+                                value={activeBroker}
+                                onChange={e => setActiveBroker(e.target.value)}
+                                style={{
+                                    fontSize: 12, padding: '4px 10px', borderRadius: 'var(--radius-sm)',
+                                    background: 'var(--bg-tertiary)', color: 'var(--accent-primary)',
+                                    border: '1px solid var(--accent-primary)', cursor: 'pointer', outline: 'none',
+                                    fontWeight: 600,
+                                }}
+                            >
+                                <option value="all">All Brokers</option>
+                                {connectedBrokers.filter(b => b.connected).map(b => (
+                                    <option key={b.id} value={b.id}>{b.name}</option>
+                                ))}
+                            </select>
+                        )}
+                        {/* Account selector */}
                         {accountOptions.length > 1 && (
                             <select
                                 value={selectedAcctIdx}
