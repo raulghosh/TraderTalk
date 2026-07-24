@@ -268,6 +268,11 @@ export function artifactFor(name, result) {
         }
     }
 
+    if (name === 'build_trade' && result.trade?.legs?.length) {
+        const t = result.trade;
+        return { type: 'trade_ticket', title: `${t.underlying} ${t.strategy}`, symbol: t.underlying, data: t };
+    }
+
     return null;
 }
 

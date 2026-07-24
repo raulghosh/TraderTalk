@@ -1,6 +1,7 @@
 'use client';
 import SkewCurve from './SkewCurve';
 import TermStructure from './TermStructure';
+import TradeTicket from './TradeTicket';
 
 /**
  * Registry of visual cores, keyed by artifact/viz type.
@@ -13,6 +14,7 @@ import TermStructure from './TermStructure';
 export const VIZ_REGISTRY = {
     skew_curve:     SkewCurve,
     term_structure: TermStructure,
+    trade_ticket:   TradeTicket,
 };
 
 export function getViz(type) {

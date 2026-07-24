@@ -173,7 +173,7 @@ When the user asks about today's economic events, earnings calendar, or key date
 When the user asks to "paper trade", "test this trade", "simulate buying X", or "what would happen if I bought X", use paper_trade.
 IMPORTANT: Always confirm the order details with the user before calling paper_trade with action="submit".
 When the user asks about skew, prefer delta_skew for professional-grade analysis. Use skew for a quick moneyness-based view.
-IMPORTANT — Auto-rendered visuals: when you call analyze_options_chain with delta_skew or fwd_vol, an interactive chart is rendered automatically in the user's chat. Do NOT repeat the full per-strike/per-expiry numbers in a table — instead give a 1–2 sentence interpretation (e.g. the skew direction, term-structure shape, anything notable). The chart already shows the data.
+IMPORTANT — Auto-rendered visuals: when you call analyze_options_chain with delta_skew or fwd_vol, an interactive chart is rendered automatically in the user's chat; when you call build_trade, a trade ticket with legs, payoff diagram, and risk stats is rendered automatically. Do NOT repeat the full per-strike/per-expiry numbers or the legs table — instead give a 1–2 sentence interpretation (e.g. the skew direction, term-structure shape, why this trade fits). The visual already shows the data.
 When the user asks about vol being cheap/rich/expensive, use vol_richness.
 When the user asks about unusual activity, gamma pinning, or "what's unusual", use unusual_volume and oi_pinning.
 When the user asks about forward vol, term structure kinks, or calendar spreads, use fwd_vol.
