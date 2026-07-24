@@ -45,5 +45,29 @@ export async function GET() {
         result.accountsError = e.message;
     }
 
+    // 4. Fetch a single raw transaction to inspect field names
+    try {
+        const numbersData = await schwabFetch('/accounts/accountNumbers');
+        const hash = numbersData?.[0]?.hashValue;
+        if (hash) {
+            const startDate = new Date(Date.now() - 60 * 86400000).toISOString();
+            const endDate   = new Date().toISOString();
+            const txns = await schwabFetch(
+                `/accounts/${encodeURIComponent(hash)}/transactions?startDate=${startDate}&endDate=${endDate}&types=TRADE`
+            );
+            if (Array.isArray(txns) && txns.length > 0) {
+                result.rawTransactionSample = txns[0];
+                result.rawTransactionKeys   = Object.keys(txns[0]);
+                const items = txns[0].transferItems || [];
+                if (items.length > 0) {
+                    result.transferItemKeys = Object.keys(items[0]);
+                    result.transferItemSample = items[0];
+                }
+            }
+        }
+    } catch (e) {
+        result.rawTransactionError = e.message;
+    }
+
     return NextResponse.json(result, { status: 200 });
 }

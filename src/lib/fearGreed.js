@@ -1,12 +1,8 @@
 /**
- * Fear & Greed composite index (0–100).
- * Higher = greed, lower = fear.
+ * Fear & Greed helpers.
  *
- * Components (equal weight, 25% each):
- * 1. VIX level        — low VIX = greed, high VIX = fear
- * 2. VIX term struct  — contango = greed, backwardation = fear
- * 3. HY credit spread — tight = greed, wide = fear
- * 4. Yield curve      — steep = greed, inverted = fear
+ * Primary source: CNN Fear & Greed Index (fetched server-side via fetchCnnFearGreed).
+ * Legacy computed index is kept for fallback but no longer called by default.
  */
 
 export function fearGreedLabel(score) {
@@ -126,4 +122,76 @@ export function computeFearGreed(meta) {
         components:          components.map(({ hasData: _hasData, ...c }) => c), // strip internal flag
         availableComponents: withData.length,
     };
+}
+
+// ── CNN Fear & Greed (primary source) ──────────────────────────────────────
+
+const CNN_URL = 'https://production.dataviz.cnn.io/index/fearandgreed/graphdata';
+
+// Simple module-level cache — CNN updates once per day; 30-min TTL
+let _cnnCache = null;
+let _cnnCacheTs = 0;
+const CNN_CACHE_TTL = 30 * 60 * 1000;
+
+/**
+ * Fetch the live CNN Fear & Greed Index.
+ * Returns the same shape as computeFearGreed() so consumers are interchangeable.
+ * Falls back to null on any network error.
+ *
+ * @returns {Promise<object|null>}
+ */
+export async function fetchCnnFearGreed() {
+    if (_cnnCache && Date.now() - _cnnCacheTs < CNN_CACHE_TTL) {
+        return _cnnCache;
+    }
+
+    try {
+        const res = await fetch(CNN_URL, {
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (compatible; TraderTalk/1.0)',
+                'Accept':     'application/json',
+                'Referer':    'https://edition.cnn.com/markets/fear-and-greed',
+            },
+        });
+
+        if (!res.ok) throw new Error(`CNN API ${res.status}`);
+
+        const data = await res.json();
+        const fg   = data.fear_and_greed;
+        if (!fg || fg.score == null) throw new Error('Unexpected CNN response shape');
+
+        const score = Math.round(fg.score);
+
+        const snapshots = [
+            { name: 'Prev Close',  val: fg.previous_close   },
+            { name: '1 Week Ago',  val: fg.previous_1_week  },
+            { name: '1 Month Ago', val: fg.previous_1_month },
+            { name: '1 Year Ago',  val: fg.previous_1_year  },
+        ];
+
+        const components = snapshots
+            .filter(s => s.val != null)
+            .map(s => ({ name: s.name, score: Math.round(s.val), value: Math.round(s.val) }));
+
+        const result = {
+            score,
+            label:            fearGreedLabel(score),
+            color:            fearGreedColor(score),
+            source:           'CNN',
+            timestamp:        fg.timestamp || null,
+            previousClose:    fg.previous_close   != null ? Math.round(fg.previous_close)   : null,
+            previous1Week:    fg.previous_1_week  != null ? Math.round(fg.previous_1_week)  : null,
+            previous1Month:   fg.previous_1_month != null ? Math.round(fg.previous_1_month) : null,
+            previous1Year:    fg.previous_1_year  != null ? Math.round(fg.previous_1_year)  : null,
+            components,
+            availableComponents: components.length,
+        };
+
+        _cnnCache   = result;
+        _cnnCacheTs = Date.now();
+        return result;
+    } catch (err) {
+        console.warn('[FearGreed] CNN fetch failed:', err.message);
+        return _cnnCache || null; // return stale cache if available
+    }
 }

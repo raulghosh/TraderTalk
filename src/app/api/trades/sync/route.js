@@ -12,7 +12,7 @@
  */
 import { NextResponse } from 'next/server';
 import { schwabFetch } from '@/lib/schwabServer';
-import { syncTrades, readTrades } from '@/lib/tradeStore';
+import { syncTrades, readTrades, clearTrades } from '@/lib/tradeStore';
 
 export async function POST(req) {
     try {
@@ -25,6 +25,14 @@ export async function POST(req) {
         const accountHash = accounts[0]?.hashValue;
         if (!accountHash) {
             return NextResponse.json({ error: 'No account hash found' }, { status: 502 });
+        }
+
+        // Support ?force=true to clear old broken data and re-fetch everything
+        const { searchParams } = new URL(req.url, 'http://localhost');
+        const forceResync = searchParams.get('force') === 'true';
+        if (forceResync) {
+            console.log('[sync] Force re-sync: clearing trade store');
+            clearTrades();
         }
 
         // Determine date range
@@ -45,7 +53,6 @@ export async function POST(req) {
             startDate = oneYearAgo.toISOString();
         }
 
-        const { searchParams } = new URL(req.url, 'http://localhost');
         if (searchParams.get('startDate')) startDate = searchParams.get('startDate');
         const endDate = searchParams.get('endDate') || now.toISOString();
 

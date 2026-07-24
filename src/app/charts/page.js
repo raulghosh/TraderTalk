@@ -37,6 +37,15 @@ function ChartsInner() {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
 
+    // Sync symbol from URL search params when navigated to via router.push
+    useEffect(() => {
+        const urlSymbol = searchParams.get('symbol');
+        if (urlSymbol && urlSymbol !== symbol) {
+            setSymbol(urlSymbol);
+            setSymbolInput(urlSymbol);
+        }
+    }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
+
     const fetchCandles = useCallback(async (sym, tf) => {
         setLoading(true); setError(null);
         try {
@@ -69,8 +78,13 @@ function ChartsInner() {
     useEffect(() => {
         if (!chartRef.current || candles.length === 0) return;
 
-        let cleanup = () => {};
-        import('lightweight-charts').then(({ createChart, CandlestickSeries, LineSeries, HistogramSeries }) => {
+        let aborted = false;
+        let obs = null;
+        let chart = null;
+
+        import('lightweight-charts').then(({ createChart, CandlestickSeries, LineSeries }) => {
+            if (aborted || !chartRef.current) return; // component unmounted before import resolved
+
             // Remove old chart
             if (chartInstance.current) {
                 chartInstance.current.remove();
@@ -78,7 +92,7 @@ function ChartsInner() {
                 seriesRefs.current = {};
             }
 
-            const chart = createChart(chartRef.current, {
+            chart = createChart(chartRef.current, {
                 width: chartRef.current.clientWidth || 900,
                 height: 500,
                 layout: {
@@ -137,13 +151,20 @@ function ChartsInner() {
             chart.timeScale().fitContent();
             chartInstance.current = chart;
 
-            const obs = new ResizeObserver(() => {
-                if (chartRef.current) chart.applyOptions({ width: chartRef.current.clientWidth });
+            obs = new ResizeObserver(() => {
+                if (!aborted && chartRef.current && chart) {
+                    try { chart.applyOptions({ width: chartRef.current.clientWidth }); } catch {}
+                }
             });
             obs.observe(chartRef.current);
-            cleanup = () => { obs.disconnect(); chart.remove(); chartInstance.current = null; };
         });
-        return cleanup;
+
+        return () => {
+            aborted = true;
+            if (obs) { obs.disconnect(); obs = null; }
+            if (chart) { try { chart.remove(); } catch {} chart = null; }
+            if (chartInstance.current) { chartInstance.current = null; }
+        };
     }, [candles, indicators]);
 
     function toggleIndicator(ind) {

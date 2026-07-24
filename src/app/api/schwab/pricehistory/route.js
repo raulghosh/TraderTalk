@@ -2,8 +2,8 @@ import { NextResponse } from 'next/server';
 import { schwabFetch } from '@/lib/schwabServer';
 
 /**
- * GET /api/schwab/pricehistory?symbol=SPX&periodType=day&period=1&frequencyType=minute&frequency=60
- * Proxies Schwab's /marketdata/v1/{symbol}/pricehistory endpoint.
+ * GET /api/schwab/pricehistory?symbol=$SPX&periodType=day&period=5&frequencyType=minute&frequency=30
+ * Proxies Schwab's /marketdata/v1/pricehistory?symbol=... endpoint.
  *
  * Schwab params:
  * - periodType: day | month | year | ytd
@@ -18,14 +18,15 @@ export async function GET(request) {
 
     try {
         const params = new URLSearchParams();
-        if (searchParams.get('periodType')) params.set('periodType', searchParams.get('periodType'));
-        if (searchParams.get('period')) params.set('period', searchParams.get('period'));
+        params.set('symbol', symbol);
+        if (searchParams.get('periodType'))    params.set('periodType',    searchParams.get('periodType'));
+        if (searchParams.get('period'))        params.set('period',        searchParams.get('period'));
         if (searchParams.get('frequencyType')) params.set('frequencyType', searchParams.get('frequencyType'));
-        if (searchParams.get('frequency')) params.set('frequency', searchParams.get('frequency'));
+        if (searchParams.get('frequency'))     params.set('frequency',     searchParams.get('frequency'));
 
-        // schwabFetch routes /marketdata/* to https://api.schwabapi.com/marketdata/v1/*
-        // so we must NOT include the extra /v1/ here — it would create a double /v1/v1/
-        const data = await schwabFetch(`/marketdata/${encodeURIComponent(symbol)}/pricehistory?${params}`);
+        // Schwab pricehistory uses query-param format: /pricehistory?symbol=AAPL&...
+        // (NOT the path-param format /{symbol}/pricehistory)
+        const data = await schwabFetch(`/marketdata/pricehistory?${params}`);
         return NextResponse.json(data);
     } catch (err) {
         console.error('[PriceHistory]', err.message);

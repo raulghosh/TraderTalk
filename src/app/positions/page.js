@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import {
     parseOptionSymbol, optionDisplayName,
-    detectStrategyType,
+    detectStrategyType, aggregateGreeks, strategyRiskSummary,
 } from '@/lib/optionUtils';
 
 // ── constants ──────────────────────────────────────────────────────────────
@@ -31,67 +31,6 @@ const strategyColor = t => STRATEGY_COLORS[t] || '#6366f1';
 function thetaDollars(pos) {
     if (pos.theta == null) return null;
     return pos.theta * Math.abs(pos.quantity) * 100;
-}
-
-// ── risk aggregation ──────────────────────────────────────────────────────
-function aggregateGreeks(legs) {
-    let theta = 0, delta = 0, gamma = 0, vega = 0;
-    let hasAny = false;
-    for (const l of legs) {
-        const q = Math.abs(l.quantity || 0);
-        const sign = (l.quantity || 0) > 0 ? 1 : -1;
-        if (l.theta  != null) { theta  += l.theta  * q * sign; hasAny = true; }
-        if (l.delta  != null) { delta  += l.delta  * q * sign; }
-        if (l.gamma  != null) { gamma  += l.gamma  * q * sign; }
-        if (l.vega   != null) { vega   += l.vega   * q * sign; }
-    }
-    return hasAny ? { theta, delta, gamma, vega } : null;
-}
-
-function strategyRiskSummary(type, legs) {
-    // For recognized strategies compute max profit / max loss / breakevens
-    const calls  = legs.filter(l => l.parsedOption?.optionType === 'C');
-    const puts   = legs.filter(l => l.parsedOption?.optionType === 'P');
-    const shorts = legs.filter(l => l.quantity < 0);
-    const longs  = legs.filter(l => l.quantity > 0);
-
-    const netPremium = legs.reduce((s, l) => {
-        const mult = l.quantity > 0 ? -1 : 1; // short = received premium
-        return s + l.avgPrice * Math.abs(l.quantity) * 100 * mult;
-    }, 0);
-
-    if (type === 'Iron Condor' && calls.length >= 2 && puts.length >= 2) {
-        const shortCall = calls.find(l => l.quantity < 0);
-        const longCall  = calls.find(l => l.quantity > 0);
-        const shortPut  = puts.find(l => l.quantity < 0);
-        const longPut   = puts.find(l => l.quantity > 0);
-        if (shortCall && longCall && shortPut && longPut) {
-            const callSpread = (longCall.parsedOption?.strike - shortCall.parsedOption?.strike) * 100;
-            const putSpread  = (shortPut.parsedOption?.strike - longPut.parsedOption?.strike) * 100;
-            const maxLoss    = Math.max(callSpread, putSpread) - Math.abs(netPremium);
-            return {
-                maxProfit: Math.abs(netPremium).toFixed(0),
-                maxLoss:   maxLoss.toFixed(0),
-                breakevens: [
-                    (shortPut.parsedOption?.strike  - Math.abs(netPremium)/100).toFixed(0),
-                    (shortCall.parsedOption?.strike + Math.abs(netPremium)/100).toFixed(0),
-                ],
-            };
-        }
-    }
-
-    if ((type === 'Call Spread' || type === 'Put Spread') && longs.length && shorts.length) {
-        const spread  = Math.abs(
-            (longs[0].parsedOption?.strike - shorts[0].parsedOption?.strike) * 100 * Math.abs(longs[0].quantity)
-        );
-        return {
-            maxProfit: Math.abs(netPremium).toFixed(0),
-            maxLoss:   (spread - Math.abs(netPremium)).toFixed(0),
-            breakevens: [],
-        };
-    }
-
-    return null; // generic — no computed risk
 }
 
 // ── main component ────────────────────────────────────────────────────────
